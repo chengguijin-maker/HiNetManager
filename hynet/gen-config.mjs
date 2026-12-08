@@ -83,7 +83,7 @@ function normalizeControllerAddr(raw) {
 export function parseGenArgs(argv) {
   const defaults = getDefaultPaths();
   const opts = {
-    platform: 'wsl',
+    platform: process.platform === 'win32' ? 'windows' : 'wsl',
     portCtl: '127.0.0.1:19090',
     portMixed: 17890,
     portOffice: 17820,
@@ -338,6 +338,7 @@ function readSubscriptionUrlFromCred(credId, fieldName, defaults) {
   }
   const res = spawnSync(process.execPath, [deviceCtxBin, 'cred-get', credId, '--field', fieldName], {
     encoding: 'utf8',
+    windowsHide: true,
     timeout: 15000
   });
   if (res.status !== 0) {

@@ -37,10 +37,12 @@ function getRuntimePaths() {
 }
 
 function resolveBinaryPath(explicitBin) {
+  const exeName = process.platform === 'win32' ? 'hynet-manager.exe' : 'hynet-manager';
   const candidates = [
     explicitBin,
     process.env.HYNET_BIN?.trim(),
-    path.join(REPO_ROOT, 'bin', process.platform === 'win32' ? 'hynet-manager.exe' : 'hynet-manager'),
+    path.join(REPO_ROOT, 'bin', exeName),
+    path.join(REPO_ROOT, exeName),
     path.join(REPO_ROOT, 'bin', 'hynet-manager')
   ].filter(Boolean);
 
@@ -111,6 +113,7 @@ function verifyConfigWithKernel(binPath, workDir, configPath, env) {
   const res = spawnSync(binPath, ['-t', '-d', workDir, '-f', configPath], {
     encoding: 'utf8',
     env,
+    windowsHide: true,
     timeout: 20000
   });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
@@ -237,13 +240,20 @@ async function cmdStart(foreground, explicitBin, passThrough) {
   if (foreground) {
     const child = spawn(binPath, ['-d', rt.workDir, '-f', targetConfig], {
       stdio: 'inherit',
+      windowsHide: true,
       env: safeEnv
     });
     fs.writeFileSync(rt.pidFile, `${child.pid}\n`, 'utf8');
     fs.writeFileSync(rt.metaFile, JSON.stringify(meta, null, 2), 'utf8');
 
     const forwardSignal = (sig) => {
-      if (child.pid && isPidAlive(child.pid)) child.kill(sig);
+      if (child.pid && isPidAlive(child.pid)) {
+        if (process.platform === 'win32') {
+          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+        } else {
+          child.kill(sig);
+        }
+      }
     };
     process.on('SIGINT', () => forwardSignal('SIGINT'));
     process.on('SIGTERM', () => forwardSignal('SIGTERM'));
@@ -259,6 +269,7 @@ async function cmdStart(foreground, explicitBin, passThrough) {
   const child = spawn(binPath, ['-d', rt.workDir, '-f', targetConfig], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
+    windowsHide: true,
     env: safeEnv
   });
   fs.closeSync(logFd);
@@ -295,14 +306,23 @@ async function cmdStop() {
     return { ok: true, action: 'stop', stopped: false, pid: state.pid, reason: '进程已不在运行，已清理陈旧 pid 文件' };
   }
 
-  process.kill(state.pid, 'SIGTERM');
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && isPidAlive(state.pid)) {
-    await sleep(150);
-  }
-  if (isPidAlive(state.pid)) {
-    process.kill(state.pid, 'SIGKILL');
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(state.pid), '/T', '/F'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000
+    });
     await sleep(200);
+  } else {
+    process.kill(state.pid, 'SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && isPidAlive(state.pid)) {
+      await sleep(150);
+    }
+    if (isPidAlive(state.pid)) {
+      process.kill(state.pid, 'SIGKILL');
+      await sleep(200);
+    }
   }
   fs.rmSync(rt.pidFile, { force: true });
 

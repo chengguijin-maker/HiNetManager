@@ -6,7 +6,7 @@
 
 - **原生适配 `hi-duo-net` 多网络分流**：支持办公网 / 公网双网卡环境下的智能出站绑定（如 WSL2 `eth0` / `eth1` 与 Windows `办公` / `NET` 网卡自动映射）。
 - **外部化规则配置与 4 桶极简分流模型**：DNS、企业域名与自定义特调全部抽离至 `hynet/hynet-rules.yaml`；订阅仅提取代理节点并自动绑定公网网卡，配合精简策略组（`🚀 海外代理` / `🏢 办公出口`）与办公专用口（默认 `17820`）实现清晰可控的分流。
-- **纯 Node 独立服务控制与 WebUI 管理**：通过零外部依赖的 `hynet/hynet-ctl.mjs` 完成配置生成、离线校验、启停与无中断热重载，配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`），支持内网离线使用与 `Rule` / `Global` / `Direct` 模式一键切换。
+- **纯 Node 独立服务控制与 WebUI 管理**：采用 **`win_pinned`** 架构（仅运行在 Windows 宿主环境 `${APPS_ROOT}/hynet-manager/`），支持通过 `hi-runtime` 服务接口（Windows 本地 + WSL2 `win-bridge` 遥控）或零外部依赖的 `hynet/hynet-ctl.mjs` 独立完成配置生成、离线校验、启停与无中断热重载；配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`，WSL2 可经 `mirrored` 回环直访），支持内网离线使用与 `Rule` / `Global` / `Direct` 模式一键切换。
 
 ## 从源码编译
 
@@ -58,28 +58,38 @@ make hynet-windows
 
 ## 服务控制与 WebUI 启动
 
-使用纯 Node 服务控制器 `hynet/hynet-ctl.mjs` 管理服务生命周期（默认端口：WebUI/API `127.0.0.1:19090`、Mixed `17890`、Office 专用口 `17820`）：
+HyNet Manager 采用 **`win_pinned`** 策略（仅运行在 Windows 宿主机，默认端口：WebUI/API `127.0.0.1:19090`、Mixed `17890`、Office 专用口 `17820`），推荐经 `hi-runtime` 服务接口或 `hi-duo-net` 统一控制（Windows 本地直连，WSL2 侧自动经 `win-bridge` 遥控）：
 
 ```bash
-# 生成并离线校验配置，后台启动服务并等待就绪
-node hynet/hynet-ctl.mjs start
+# 1. 经 hi-runtime 服务接口统一管控（Windows 本地 & WSL2 win-bridge 通用）
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service start|stop|restart|status --name hynet-manager
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service reload hynet-manager --json
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service decide hynet-manager --json
 
-# 查看进程存活、API 与 WebUI 状态
-node hynet/hynet-ctl.mjs status
-
-# 修改 hynet/hynet-rules.yaml 后离线校验并热重载（保持原 PID 不变）
-node hynet/hynet-ctl.mjs reload
-
-# 重启 / 停止服务
-node hynet/hynet-ctl.mjs restart
-node hynet/hynet-ctl.mjs stop
-
-# 仅生成并执行 -t 离线校验，不启动服务
-node hynet/hynet-ctl.mjs gen-config
+# 2. 或通过 hi-duo-net 统一入口（默认走 hi-runtime，Windows 侧 --direct 可脱离 hi-runtime 独立运行）
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hynet-service.mjs" start|stop|restart|status|reload|decide [--direct]
 ```
 
-- **外层托管支持**：`start --foreground` 支持前台直跑模式，可供 `hi-runtime` 等外层进程管理器直接托管保活；HyNet Manager 自身不依赖外层调度器，可完全独立运行。
-- **WebUI 访问**：服务就绪后在浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。
+Windows 宿主机也可在 `hynet/`（或部署目录 `${APPS_ROOT}/hynet-manager/`）下直接运行独立控制器 `hynet/hynet-ctl.mjs`：
+
+```bash
+# 生成并离线校验配置，后台启动服务并等待就绪（--platform windows）
+node hynet/hynet-ctl.mjs start --platform windows
+
+# 查看进程存活、API 与 WebUI 状态
+node hynet/hynet-ctl.mjs status --platform windows
+
+# 修改 hynet/hynet-rules.yaml 后离线校验并热重载（保持原 PID 不变）
+node hynet/hynet-ctl.mjs reload --platform windows
+
+# 重启 / 停止服务 / 仅校验配置
+node hynet/hynet-ctl.mjs restart --platform windows
+node hynet/hynet-ctl.mjs stop --platform windows
+node hynet/hynet-ctl.mjs gen-config --platform windows
+```
+
+- **外层托管支持**：`start --foreground --platform windows` 支持前台直跑模式，供 Windows 侧 `hi-runtime` 直接托管保活；HyNet Manager 自身不依赖外层调度器，可完全独立运行。
+- **WebUI 访问**：服务就绪后在 Windows 或 WSL2（`mirrored` 网络模式）浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。
 
 ## 开源协议与致谢
 
