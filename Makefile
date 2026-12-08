@@ -1,4 +1,4 @@
-NAME=mihomo
+NAME=hynet-manager
 BINDIR=bin
 BRANCH=$(shell git branch --show-current)
 ifeq ($(BRANCH),Alpha)
@@ -63,6 +63,12 @@ all:linux-amd64-v3 linux-arm64\
 
 
 darwin-all: darwin-amd64-v3 darwin-arm64
+
+hynet-linux:
+	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME)
+
+hynet-windows:
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME)-windows-amd64.exe
 
 docker:
 	GOAMD64=v1 $(GOBUILD) -o $(BINDIR)/$(NAME)-$@

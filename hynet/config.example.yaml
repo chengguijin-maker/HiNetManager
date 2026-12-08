@@ -1,0 +1,182 @@
+# HyNet Manager (GPL-3.0) - hi-duo-net 双网卡与飞书/海信企业域分流配置
+# platform=wsl office_if=eth0 public_if=eth1
+mixed-port: 17890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+external-controller: "127.0.0.1:19090"
+external-ui: /home/jinchenggui/_rt/cache/hynet-manager/ui
+secret: ""
+geodata-mode: true
+find-process-mode: strict
+tun:
+  enable: false
+listeners:
+  - name: office-mixed
+    type: mixed
+    port: 17820
+    listen: 127.0.0.1
+    rule: office-subrule
+sub-rules:
+  office-subrule:
+    - "DOMAIN,localhost,🔁 本机回环"
+    - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+    - "DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环"
+    - "IP-CIDR,127.0.0.0/8,🔁 本机回环"
+    - "IP-CIDR6,::1/128,🔁 本机回环"
+    - "MATCH,🏢 办公出口"
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: redir-host
+  listen: "127.0.0.1:15353"
+  default-nameserver:
+    - "172.16.41.200#eth0"
+    - "223.5.5.5#eth1"
+    - "119.29.29.29#eth1"
+  nameserver:
+    - "223.5.5.5#eth1"
+    - "8.8.4.4#eth1"
+  nameserver-policy:
+    "+.hisense.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.hisense.ad":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.hmct.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.sso360.cn":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.feishu.cn":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.feishucdn.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.larkoffice.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.larksuite.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.bytednsdoc.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.byteimg.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.bytescm.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.bytedance.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.zijieapi.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.doubao.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.volccdn.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.volces.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.snssdk.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.pstatp.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.bytetos.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.bytegoofy.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+    "+.ibytedapm.com":
+      - "172.16.41.200#eth0"
+      - "172.16.41.199#eth0"
+      - "172.16.35.20#eth0"
+proxies:
+  - name: "🏢 办公直连"
+    type: direct
+    interface-name: eth0
+  - name: "🌐 外网直连"
+    type: direct
+    interface-name: eth1
+  - name: "🔁 本机回环"
+    type: direct
+proxy-groups:
+  - name: "🏢 办公出口"
+    type: select
+    proxies:
+      - "🏢 办公直连"
+      - "🌐 外网直连"
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "🌐 外网直连"
+      - "🏢 办公直连"
+  - name: "💬 飞书与办公协同"
+    type: select
+    proxies:
+      - "🌐 外网直连"
+      - "🏢 办公直连"
+rules:
+  - "DOMAIN,localhost,🔁 本机回环"
+  - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+  - "DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环"
+  - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
+  - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
+  - "IP-CIDR,10.0.0.0/8,🏢 办公直连,no-resolve"
+  - "IP-CIDR,172.16.0.0/12,🏢 办公直连,no-resolve"
+  - "DOMAIN-SUFFIX,hisense.com,🏢 办公直连"
+  - "DOMAIN-SUFFIX,hisense.ad,🏢 办公直连"
+  - "DOMAIN-SUFFIX,hmct.com,🏢 办公直连"
+  - "DOMAIN-SUFFIX,sso360.cn,🏢 办公直连"
+  - "DOMAIN-SUFFIX,feishu.cn,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,feishucdn.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,larkoffice.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,larksuite.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,bytednsdoc.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,byteimg.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,bytescm.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,bytedance.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,zijieapi.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,doubao.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,volccdn.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,volces.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,snssdk.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,pstatp.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,bytetos.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,bytegoofy.com,💬 飞书与办公协同"
+  - "DOMAIN-SUFFIX,ibytedapm.com,💬 飞书与办公协同"
+  - "IP-CIDR,192.168.0.0/16,🌐 外网直连,no-resolve"
+  - "MATCH,🚀 节点选择"
