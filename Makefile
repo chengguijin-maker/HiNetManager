@@ -68,7 +68,7 @@ hynet-linux:
 	GOOS=linux GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME)
 
 hynet-windows:
-	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME)-windows-amd64.exe
+	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME).exe
 
 docker:
 	GOAMD64=v1 $(GOBUILD) -o $(BINDIR)/$(NAME)-$@
