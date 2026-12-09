@@ -6,6 +6,7 @@
  * 并将 WebUI 静态资源与大陆 IP 规则集同步到 Windows 缓存目录（默认 C:\dev\cache\hynet-manager）。
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,12 +40,20 @@ function parseArgs(argv) {
   return opts;
 }
 
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
 function copyFileEnsure(src, dst) {
   if (!fs.existsSync(src)) {
     throw new Error(`源文件不存在: ${src}`);
   }
+  if (fs.existsSync(dst) && sha256File(src) === sha256File(dst)) {
+    return 'unchanged';
+  }
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
+  return 'copied';
 }
 
 function main() {

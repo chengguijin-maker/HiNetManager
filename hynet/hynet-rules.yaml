@@ -38,3 +38,9 @@ custom:
   direct: []
   proxy: []
   office: []
+
+# 额外办公专用监听端口（direct_only: true 强制走办公直连，不受 WebUI 切组影响）
+extra_office_listeners:
+  - name: office-feishu-10820
+    port: 10820
+    direct_only: true

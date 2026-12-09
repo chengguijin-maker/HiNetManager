@@ -206,11 +206,13 @@ function loadRulesFile(rulesPath) {
       direct: [],
       proxy: [],
       office: []
-    }
+    },
+    extra_office_listeners: []
   };
 
   let topSection = null;
   let subKey = null;
+  let currentListenerItem = null;
   let clearedDefaults = { public_nameservers: false };
 
   for (const rawLine of rawLines) {
@@ -228,8 +230,11 @@ function loadRulesFile(rulesPath) {
       if (m[2] && m[2].startsWith('[') && m[2].endsWith(']')) {
         if (topSection === 'office_domains' || topSection === 'feishu_domains') {
           result[topSection] = parseInlineArray(m[2]);
+        } else if (topSection === 'extra_office_listeners') {
+          result.extra_office_listeners = [];
         }
       }
+      currentListenerItem = null;
       continue;
     }
 
@@ -258,6 +263,20 @@ function loadRulesFile(rulesPath) {
           clearedDefaults.public_nameservers = true;
         }
         result.dns.public_nameservers.push(String(parseSimpleScalar(trimmed.slice(2))).trim());
+      }
+      continue;
+    }
+
+    if (topSection === 'extra_office_listeners') {
+      if (trimmed.startsWith('- ')) {
+        currentListenerItem = {};
+        result.extra_office_listeners.push(currentListenerItem);
+        const body = trimmed.slice(2).trim();
+        const kv = body.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+        if (kv) currentListenerItem[kv[1]] = parseSimpleScalar(kv[2]);
+      } else if (currentListenerItem) {
+        const kv = trimmed.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+        if (kv) currentListenerItem[kv[1]] = parseSimpleScalar(kv[2]);
       }
       continue;
     }
@@ -619,6 +638,52 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
     'MATCH,🚀 海外代理'
   ];
 
+  const listeners = [
+    {
+      name: 'office-mixed',
+      type: 'mixed',
+      port: opts.portOffice,
+      listen: '127.0.0.1',
+      rule: 'office-subrule'
+    }
+  ];
+
+  const subRules = {
+    'office-subrule': [
+      'DOMAIN,localhost,🔁 本机回环',
+      'DOMAIN-SUFFIX,localhost,🔁 本机回环',
+      'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
+      'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
+      'MATCH,🏢 办公出口'
+    ]
+  };
+
+  let needDirectOnlySubRule = false;
+  for (const item of rulesCfg.extra_office_listeners || []) {
+    if (!item || !item.name) continue;
+    const p = Number(item.port);
+    if (!Number.isInteger(p) || p < 1 || p > 65535 || p === opts.portOffice) continue;
+    const directOnly = Boolean(item.direct_only);
+    if (directOnly) needDirectOnlySubRule = true;
+    listeners.push({
+      name: String(item.name),
+      type: 'mixed',
+      port: p,
+      listen: '127.0.0.1',
+      rule: directOnly ? 'office-direct-only' : 'office-subrule'
+    });
+  }
+
+  if (needDirectOnlySubRule) {
+    subRules['office-direct-only'] = [
+      'DOMAIN,localhost,🔁 本机回环',
+      'DOMAIN-SUFFIX,localhost,🔁 本机回环',
+      'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
+      'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
+      'MATCH,🏢 办公直连'
+    ];
+  }
+
   const cfg = {
     'mixed-port': opts.portMixed,
     'allow-lan': false,
@@ -632,24 +697,8 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
     'geodata-mode': true,
     'find-process-mode': 'strict',
     tun: { enable: false },
-    listeners: [
-      {
-        name: 'office-mixed',
-        type: 'mixed',
-        port: opts.portOffice,
-        listen: '127.0.0.1',
-        rule: 'office-subrule'
-      }
-    ],
-    'sub-rules': {
-      'office-subrule': [
-        'DOMAIN,localhost,🔁 本机回环',
-        'DOMAIN-SUFFIX,localhost,🔁 本机回环',
-        'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
-        'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
-        'MATCH,🏢 办公出口'
-      ]
-    },
+    listeners,
+    'sub-rules': subRules,
     dns: {
       enable: true,
       ipv6: false,

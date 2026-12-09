@@ -19,6 +19,11 @@ listeners:
     port: 17820
     listen: 127.0.0.1
     rule: office-subrule
+  - name: office-feishu-10820
+    type: mixed
+    port: 10820
+    listen: 127.0.0.1
+    rule: office-direct-only
 sub-rules:
   office-subrule:
     - "DOMAIN,localhost,🔁 本机回环"
@@ -26,6 +31,12 @@ sub-rules:
     - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
     - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
     - "MATCH,🏢 办公出口"
+  office-direct-only:
+    - "DOMAIN,localhost,🔁 本机回环"
+    - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+    - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
+    - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
+    - "MATCH,🏢 办公直连"
 dns:
   enable: true
   ipv6: false
