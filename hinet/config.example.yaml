@@ -36,7 +36,9 @@ sniffer:
     - "+.hisense.ad"
 tun:
   enable: true
-  stack: mixed
+  stack: gvisor
+  mtu: 1400
+  gso: false
   auto-route: true
   auto-detect-interface: false
   strict-route: false

@@ -228,7 +228,9 @@ function loadRulesFile(rulesPath) {
     },
     tun: {
       enable: false,
-      stack: 'mixed',
+      stack: 'gvisor',
+      mtu: 1400,
+      gso: false,
       auto_route: true,
       auto_detect_interface: false,
       strict_route: false,
@@ -888,7 +890,9 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
 
   const tunCfg = {
     enable: Boolean(rulesCfg.tun?.enable),
-    stack: rulesCfg.tun?.stack || 'mixed',
+    stack: rulesCfg.tun?.stack || 'gvisor',
+    mtu: Number(rulesCfg.tun?.mtu) || 1400,
+    gso: Boolean(rulesCfg.tun?.gso),
     'auto-route': rulesCfg.tun?.auto_route !== false,
     'auto-detect-interface': Boolean(rulesCfg.tun?.auto_detect_interface),
     'strict-route': Boolean(rulesCfg.tun?.strict_route),
