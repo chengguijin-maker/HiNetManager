@@ -9,10 +9,10 @@
   - `🏠 本地局域网`（`direct`，绑定公网网卡 `NET`）
   - `🏢 办公内网`（`direct`，绑定办公网卡 `办公`）
   - `🌐 互联网直连`（`direct`，绑定公网网卡 `NET`）
-  - `🚀 海外代理`（`select`：`⚡ 自动测速` + 订阅节点 + `🌐 互联网直连`）
+  - `🚀 海外代理`（`select`：默认首选 **`🌐 互联网直连`**，可选 `⚡ 自动测速` 与全部订阅节点）
 - **订阅节点自动合入**：通过 `hinet/hinet-rules.yaml` 中的凭据引用 `subscription.cred_id: sublink-52oranges` 动态拉取（不存明文 URL），仅提取 `proxies` 节点并统一绑定公网网卡 `interface-name: NET`，丢弃复杂机场分组与规则，并自动缓存至 `${DEV_CACHE}/HiNetManager/sub-cache.yaml` 供断网回退。
-- **防 DNS 泄漏与精准分流**：启用 `fake-ip`（`198.18.0.1/16`）与 `respect-rules: true`，国内直连 DNS 与 `proxy-server-nameserver` / `direct-nameserver` 绑定 `NET`，企业/飞书域通过 `nameserver-policy` 走办公 DNS 并自动加入 `fake-ip-filter`，兜底 DoH 经 `🚀 海外代理` 解析；配合本地 `cn-domain.mrs` 与 `cn-ip.mrs` 规则集实现高速分流。
-- **Windows Wintun TUN 全局接管与 `10820` 飞书纯内网专口**：支持 `stack: mixed`、`auto_route: true` 全局接管（经 `gsudo` 静默提权拉起与清理），默认启用 `allow-lan: true`（`bind-address: "*"`，允许局域网与跨机访问 `17890` 主代理 / `17820` 办公备用 / `10820` 飞书纯内网专口；`19090` WebUI 保持仅监听 `127.0.0.1`），已全面替代原 `v2rayN`（`10808`）与 `ClashParty`。
+- **防 DNS 泄漏与精准分流**：启用 `dns.enhanced-mode: redir-host`、`respect-rules: true` 与 `sniffer`（HTTP/TLS/QUIC 嗅探），国内直连 DNS 与 `proxy-server-nameserver` / `direct-nameserver` 绑定 `NET`，企业/飞书域通过 `nameserver-policy` 走办公 DNS，兜底采用纯 IP DoH `fallback`（`1.1.1.1`/`8.8.8.8`）；配合本地 `cn-domain.mrs`、`cn-ip.mrs` 与 `geoip.metadb`/`geoip.dat` 实现高速防泄漏分流。
+- **Windows Wintun TUN 全局接管与 `10820` 飞书纯内网专口**：TUN 固定 **`stack: gvisor` + `mtu: 1400` + `gso: false`**（原生兼容 WSL2 `mirrored` 模式并排除 `100.64.0.0/10` 等内网/CGNAT 网段），经 `gsudo` 静默提权拉起与清理；默认启用 `allow-lan: true`（`bind-address: "*"`，允许局域网与跨机访问 `17890` 主代理 / `17820` 办公备用 / `10820` 飞书纯内网专口；`19090` WebUI 保持仅监听 `127.0.0.1`），已全面替代原 `v2rayN`（`10808`）与 `ClashParty`。
 - **独立运行 + `hi-runtime` 托管与 Fail-Open 逃生**：采用 `win_pinned` 策略仅运行在 Windows 宿主机（`${APPS_ROOT}/HiNetManager/`），支持 `hi-runtime` 统一管控（Windows 本地 + WSL2 `win-bridge` 遥控）与 `--direct` 脱离 `hi-runtime` 独立运行；`hi-duo-net` 保留 Fail-Open 逃生能力；配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`）。
 
 ## 从源码编译
@@ -65,6 +65,10 @@ node hinet/hinet-ctl.mjs start|stop|restart|status|reload|gen-config|doctor|upda
 ```
 
 - **WebUI 访问**：服务就绪后在 Windows 或 WSL2（`mirrored` 网络模式）浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。
+
+## 重装与换机恢复
+
+从零安装、非源码资产（`wintun.dll` / WebUI / 规则集）拉齐、凭据与 `hi-runtime` 恢复、常见坑速查及安全卸载回滚，请参见完整指南：[docs/REINSTALL.md](docs/REINSTALL.md)。
 
 ## 开源协议与致谢
 
