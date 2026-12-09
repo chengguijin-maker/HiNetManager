@@ -7,6 +7,7 @@ subscription:
   field: secret
 
 allow_lan: true
+overseas_default: direct
 
 dns:
   enhanced_mode: redir-host

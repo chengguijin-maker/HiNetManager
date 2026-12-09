@@ -208,6 +208,7 @@ function loadRulesFile(rulesPath) {
 
   const result = {
     allow_lan: false,
+    overseas_default: 'direct',
     subscription: {
       enabled: false,
       cred_id: '',
@@ -274,6 +275,10 @@ function loadRulesFile(rulesPath) {
       currentListenerItem = null;
       if (topSection === 'allow_lan') {
         result.allow_lan = Boolean(parseSimpleScalar(m[2]));
+        continue;
+      }
+      if (topSection === 'overseas_default') {
+        result.overseas_default = String(parseSimpleScalar(m[2]) || 'direct').toLowerCase();
         continue;
       }
       if (m[2] && m[2].startsWith('[') && m[2].endsWith(']')) {
@@ -738,10 +743,13 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
 
   const proxyGroups = [];
   if (subProxyNames.length > 0) {
+    const isDirectDefault = String(rulesCfg.overseas_default || 'direct').toLowerCase() === 'direct';
     proxyGroups.push({
       name: '🚀 海外代理',
       type: 'select',
-      proxies: ['⚡ 自动测速', ...subProxyNames, '🌐 互联网直连']
+      proxies: isDirectDefault
+        ? ['🌐 互联网直连', '⚡ 自动测速', ...subProxyNames]
+        : ['⚡ 自动测速', ...subProxyNames, '🌐 互联网直连']
     });
     proxyGroups.push({
       name: '⚡ 自动测速',
