@@ -207,6 +207,7 @@ function loadRulesFile(rulesPath) {
   const rawLines = fs.readFileSync(rulesPath, 'utf8').replace(/\r\n/g, '\n').split('\n');
 
   const result = {
+    allow_lan: false,
     subscription: {
       enabled: false,
       cred_id: '',
@@ -263,6 +264,10 @@ function loadRulesFile(rulesPath) {
       topSection = m[1];
       subKey = null;
       currentListenerItem = null;
+      if (topSection === 'allow_lan') {
+        result.allow_lan = Boolean(parseSimpleScalar(m[2]));
+        continue;
+      }
       if (m[2] && m[2].startsWith('[') && m[2].endsWith(']')) {
         if (['office_processes', 'office_domains', 'feishu_domains'].includes(topSection)) {
           result[topSection] = parseInlineArray(m[2]);
@@ -274,6 +279,10 @@ function loadRulesFile(rulesPath) {
     }
 
     if (['office_processes', 'office_domains', 'feishu_domains'].includes(topSection)) {
+
+    if (indent === 0 && topSection === 'allow_lan') {
+      continue;
+    }
       if (trimmed.startsWith('- ')) {
         result[topSection].push(String(parseSimpleScalar(trimmed.slice(2))).trim());
       }
@@ -801,12 +810,15 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
     'MATCH,🚀 海外代理'
   ];
 
+  const allowLan = Boolean(rulesCfg.allow_lan);
+  const listenerHost = allowLan ? '0.0.0.0' : '127.0.0.1';
+
   const listeners = [
     {
       name: 'office-mixed',
       type: 'mixed',
       port: opts.portOffice,
-      listen: '127.0.0.1',
+      listen: listenerHost,
       rule: 'office-subrule'
     }
   ];
@@ -832,7 +844,7 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
       name: String(item.name),
       type: 'mixed',
       port: p,
-      listen: '127.0.0.1',
+      listen: listenerHost,
       rule: directOnly ? 'office-direct-only' : 'office-subrule'
     });
   }
@@ -861,8 +873,8 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
 
   const cfg = {
     'mixed-port': opts.portMixed,
-    'allow-lan': false,
-    'bind-address': '127.0.0.1',
+    'allow-lan': allowLan,
+    'bind-address': allowLan ? '*' : '127.0.0.1',
     mode: 'rule',
     'log-level': 'info',
     ipv6: false,

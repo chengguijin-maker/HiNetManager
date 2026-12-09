@@ -1,8 +1,8 @@
 # HiNetManager (GPL-3.0) - 4 类出口 + 3 层极简规则 + 防 DNS 泄漏配置
 # platform=windows office_if=办公 public_if=NET
 mixed-port: 17890
-allow-lan: false
-bind-address: 127.0.0.1
+allow-lan: true
+bind-address: "*"
 mode: rule
 log-level: info
 ipv6: false
@@ -28,12 +28,12 @@ listeners:
   - name: office-mixed
     type: mixed
     port: 17820
-    listen: 127.0.0.1
+    listen: 0.0.0.0
     rule: office-subrule
   - name: office-feishu-10820
     type: mixed
     port: 10820
-    listen: 127.0.0.1
+    listen: 0.0.0.0
     rule: office-direct-only
 sub-rules:
   office-subrule:

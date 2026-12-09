@@ -6,6 +6,8 @@ subscription:
   cred_id: sublink-52oranges
   field: secret
 
+allow_lan: true
+
 dns:
   enhanced_mode: fake-ip
   fake_ip_range: "198.18.0.1/16"
