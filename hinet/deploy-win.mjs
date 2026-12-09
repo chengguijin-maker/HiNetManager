@@ -103,6 +103,16 @@ function main() {
     copyFileEnsure(subCacheSrc, subCacheDst);
   }
 
+  const deployedGeo = [];
+  for (const geoName of ['geoip.metadb', 'geoip.dat']) {
+    const src = path.join(opts.srcCache, geoName);
+    const dst = path.join(opts.winCache, geoName);
+    if (fs.existsSync(src)) {
+      copyFileEnsure(src, dst);
+      deployedGeo.push(dst);
+    }
+  }
+
   console.log(JSON.stringify({
     ok: true,
     target: opts.target,
@@ -114,6 +124,7 @@ function main() {
       ...hinetFiles.map((n) => path.join(opts.target, 'hinet', n)),
       uiDst,
       ...deployedRules,
+      ...deployedGeo,
       ...(fs.existsSync(subCacheDst) ? [subCacheDst] : [])
     ]
   }, null, 2));

@@ -214,12 +214,17 @@ function loadRulesFile(rulesPath) {
       field: 'secret'
     },
     dns: {
-      enhanced_mode: 'fake-ip',
-      fake_ip_range: '198.18.0.1/16',
+      enhanced_mode: 'redir-host',
       respect_rules: true,
       listen: '127.0.0.1:15353',
       public_nameservers: ['223.5.5.5', '119.29.29.29'],
-      proxy_nameservers: ['https://dns.google/dns-query', 'https://cloudflare-dns.com/dns-query']
+      proxy_nameservers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
+    },
+    sniffer: {
+      enable: true,
+      force_dns_mapping: true,
+      parse_pure_ip: true,
+      skip_domains: ['Mijia Cloud', '+.hisense.com', '+.hisense.ad']
     },
     tun: {
       enable: false,
@@ -247,6 +252,7 @@ function loadRulesFile(rulesPath) {
   const clearedDefaults = {
     public_nameservers: false,
     proxy_nameservers: false,
+    skip_domains: false,
     dns_hijack: false,
     route_exclude_address: false
   };
@@ -279,10 +285,6 @@ function loadRulesFile(rulesPath) {
     }
 
     if (['office_processes', 'office_domains', 'feishu_domains'].includes(topSection)) {
-
-    if (indent === 0 && topSection === 'allow_lan') {
-      continue;
-    }
       if (trimmed.startsWith('- ')) {
         result[topSection].push(String(parseSimpleScalar(trimmed.slice(2))).trim());
       }
@@ -313,6 +315,28 @@ function loadRulesFile(rulesPath) {
           clearedDefaults[subKey] = true;
         }
         result.dns[subKey].push(String(parseSimpleScalar(trimmed.slice(2))).trim());
+      }
+      continue;
+    }
+
+    if (topSection === 'sniffer') {
+      if (indent === 2 && !trimmed.startsWith('- ')) {
+        const m = trimmed.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+        if (!m) continue;
+        subKey = m[1];
+        const val = m[2].trim();
+        if (subKey === 'skip_domains' && val.startsWith('[') && val.endsWith(']')) {
+          result.sniffer.skip_domains = parseInlineArray(val);
+          clearedDefaults.skip_domains = true;
+        } else if (val) {
+          result.sniffer[subKey] = parseSimpleScalar(val);
+        }
+      } else if (subKey === 'skip_domains' && trimmed.startsWith('- ')) {
+        if (!clearedDefaults.skip_domains) {
+          result.sniffer.skip_domains = [];
+          clearedDefaults.skip_domains = true;
+        }
+        result.sniffer.skip_domains.push(String(parseSimpleScalar(trimmed.slice(2))).trim());
       }
       continue;
     }
@@ -762,6 +786,9 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
 
   const hasCnIpFile = Boolean(opts.cnIpFile && fs.existsSync(opts.cnIpFile));
   const hasCnDomainFile = Boolean(opts.cnDomainFile && fs.existsSync(opts.cnDomainFile));
+  if (hasCnDomainFile) {
+    nameserverPolicy['rule-set:cn-domain'] = [...publicDnsEntries];
+  }
   const ruleProviders = {};
   if (hasCnDomainFile) {
     ruleProviders['cn-domain'] = {
@@ -871,6 +898,7 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
       : ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12']
   };
 
+  const enhancedMode = rulesCfg.dns.enhanced_mode || 'redir-host';
   const cfg = {
     'mixed-port': opts.portMixed,
     'allow-lan': allowLan,
@@ -883,14 +911,28 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
     secret: opts.secret,
     'geodata-mode': true,
     'find-process-mode': 'strict',
+    sniffer: {
+      enable: rulesCfg.sniffer?.enable !== false,
+      'force-dns-mapping': rulesCfg.sniffer?.force_dns_mapping !== false,
+      'parse-pure-ip': rulesCfg.sniffer?.parse_pure_ip !== false,
+      'override-destination': true,
+      sniff: {
+        HTTP: { ports: [80, '8080-8880'], 'override-destination': true },
+        TLS: { ports: [443, 8443] },
+        QUIC: { ports: [443, 8443] }
+      },
+      'skip-domain': Array.isArray(rulesCfg.sniffer?.skip_domains)
+        ? rulesCfg.sniffer.skip_domains
+        : ['Mijia Cloud']
+    },
     tun: tunCfg,
     listeners,
     'sub-rules': subRules,
     dns: {
       enable: true,
       ipv6: false,
-      'enhanced-mode': rulesCfg.dns.enhanced_mode || 'fake-ip',
-      ...(rulesCfg.dns.enhanced_mode === 'fake-ip' || !rulesCfg.dns.enhanced_mode
+      'enhanced-mode': enhancedMode,
+      ...(enhancedMode === 'fake-ip'
         ? {
           'fake-ip-range': rulesCfg.dns.fake_ip_range || '198.18.0.1/16',
           'fake-ip-filter': fakeIpFilter
@@ -898,13 +940,18 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
         : {}),
       'respect-rules': rulesCfg.dns.respect_rules !== false,
       listen: rulesCfg.dns.listen || '127.0.0.1:15353',
-      'default-nameserver': [
-        ...(officeDnsEntries.length > 0 ? [officeDnsEntries[0]] : []),
-        ...publicDnsEntries
-      ],
+      'default-nameserver': publicDnsEntries,
       'proxy-server-nameserver': publicDnsEntries,
       'direct-nameserver': publicDnsEntries,
-      nameserver: proxyDnsEntries.length > 0 ? proxyDnsEntries : publicDnsEntries,
+      nameserver: publicDnsEntries,
+      ...(proxyDnsEntries.length > 0 ? {
+        fallback: proxyDnsEntries,
+        'fallback-filter': {
+          geoip: true,
+          'geoip-code': 'CN',
+          ipcidr: ['240.0.0.0/4', '0.0.0.0/32']
+        }
+      } : {}),
       ...(Object.keys(nameserverPolicy).length > 0 ? { 'nameserver-policy': nameserverPolicy } : {})
     },
     ...(Object.keys(ruleProviders).length > 0 ? { 'rule-providers': ruleProviders } : {}),

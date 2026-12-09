@@ -11,6 +11,29 @@ external-ui: ./ui
 secret: ""
 geodata-mode: true
 find-process-mode: strict
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports:
+        - 80
+        - 8080-8880
+      override-destination: true
+    TLS:
+      ports:
+        - 443
+        - 8443
+    QUIC:
+      ports:
+        - 443
+        - 8443
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.hisense.com"
+    - "+.hisense.ad"
 tun:
   enable: true
   stack: mixed
@@ -51,37 +74,10 @@ sub-rules:
 dns:
   enable: true
   ipv6: false
-  enhanced-mode: fake-ip
-  fake-ip-range: 198.18.0.1/16
-  fake-ip-filter:
-    - "*.lan"
-    - "*.local"
-    - "localhost.*"
-    - "+.hisense.com"
-    - "+.hisense.ad"
-    - "+.hmct.com"
-    - "+.sso360.cn"
-    - "+.feishu.cn"
-    - "+.feishucdn.com"
-    - "+.larkoffice.com"
-    - "+.larksuite.com"
-    - "+.bytednsdoc.com"
-    - "+.byteimg.com"
-    - "+.bytescm.com"
-    - "+.bytedance.com"
-    - "+.zijieapi.com"
-    - "+.doubao.com"
-    - "+.volccdn.com"
-    - "+.volces.com"
-    - "+.snssdk.com"
-    - "+.pstatp.com"
-    - "+.bytetos.com"
-    - "+.bytegoofy.com"
-    - "+.ibytedapm.com"
+  enhanced-mode: redir-host
   respect-rules: true
   listen: "127.0.0.1:15353"
   default-nameserver:
-    - "172.16.41.200#办公"
     - "223.5.5.5#NET"
     - "119.29.29.29#NET"
   proxy-server-nameserver:
@@ -91,8 +87,17 @@ dns:
     - "223.5.5.5#NET"
     - "119.29.29.29#NET"
   nameserver:
-    - "https://dns.google/dns-query#🚀 海外代理"
-    - "https://cloudflare-dns.com/dns-query#🚀 海外代理"
+    - "223.5.5.5#NET"
+    - "119.29.29.29#NET"
+  fallback:
+    - "https://1.1.1.1/dns-query#🚀 海外代理"
+    - "https://8.8.8.8/dns-query#🚀 海外代理"
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    ipcidr:
+      - 240.0.0.0/4
+      - 0.0.0.0/32
   nameserver-policy:
     "+.hisense.com":
       - "172.16.41.200#办公"
