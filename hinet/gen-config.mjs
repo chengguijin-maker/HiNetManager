@@ -58,7 +58,9 @@ function printHelp() {
   --office-if <name>        显式覆盖办公网接口名
   --public-if <name>        显式覆盖公网接口名
   --office-dns <ip,ip>      显式覆盖办公 DNS（逗号分隔）
+  --skip-adapter-probe      跳过 Windows 在线网卡探测（默认自动探测并在缺办公网卡时降级）
   --out <path>              输出 YAML 文件路径（不传则输出到 stdout）
+  --json                    以 JSON 格式输出配置摘要（不写文件时可只返回摘要）
   --help, -h                显示帮助信息`);
 }
 
@@ -106,6 +108,8 @@ export function parseGenArgs(argv) {
     officeIf: null,
     publicIf: null,
     officeDns: null,
+    skipAdapterProbe: false,
+    json: false,
     out: null,
     help: false
   };
@@ -155,6 +159,10 @@ export function parseGenArgs(argv) {
       opts.publicIf = next();
     } else if (arg === '--office-dns') {
       opts.officeDns = next().split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg === '--skip-adapter-probe') {
+      opts.skipAdapterProbe = true;
+    } else if (arg === '--json') {
+      opts.json = true;
     } else if (arg === '--out') {
       opts.out = path.resolve(next());
     } else {
@@ -236,7 +244,7 @@ function loadRulesFile(rulesPath) {
       auto_detect_interface: false,
       strict_route: false,
       dns_hijack: ['any:53'],
-      route_exclude_address: ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12']
+      route_exclude_address: ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '100.64.0.0/10']
     },
     office_processes: [],
     office_domains: [],
@@ -416,6 +424,26 @@ function resolveOptionalNetConfig(opts, defaults) {
   return null;
 }
 
+function probeWindowsUpAdapters() {
+  const psExe = process.platform === 'win32'
+    ? 'powershell'
+    : '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
+  if (process.platform !== 'win32' && !fs.existsSync(psExe)) {
+    return null;
+  }
+  const res = spawnSync(
+    psExe,
+    ['-NoProfile', '-Command', "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name"],
+    { encoding: 'utf8', windowsHide: true, timeout: 6000 }
+  );
+  if (res.status !== 0) return null;
+  const names = (res.stdout || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return names.length > 0 ? names : null;
+}
+
 function loadNetworkFacts(opts, defaults) {
   const netConfigPath = resolveOptionalNetConfig(opts, defaults);
   const cfg = netConfigPath ? JSON.parse(fs.readFileSync(netConfigPath, 'utf8')) : {};
@@ -442,11 +470,22 @@ function loadNetworkFacts(opts, defaults) {
       .slice(0, 3);
   }
 
+  let degradedSingleNic = false;
+  if (opts.platform === 'windows' && !opts.skipAdapterProbe) {
+    const upAdapters = probeWindowsUpAdapters();
+    if (upAdapters && !upAdapters.some((a) => a.toLowerCase() === officeIf.toLowerCase())) {
+      degradedSingleNic = true;
+      officeDns = [];
+      console.error(`[warn] 未检测到在线办公网卡 "${officeIf}"（当前在线: ${upAdapters.join(', ')}），已自动降级为单网卡模式`);
+    }
+  }
+
   return {
     netConfigPath,
     officeIf,
     publicIf,
-    officeDns
+    officeDns,
+    degradedSingleNic
   };
 }
 
@@ -726,11 +765,13 @@ function toYaml(value, indent = 0) {
 }
 
 function buildConfig(opts, facts, rulesCfg, subProxies) {
-  // 4 类清晰出口节点
+  // 4 类清晰出口节点（单网卡降级时 🏢 办公内网不绑定不存在网卡）
   const baseProxies = [
     { name: '🔁 本机回环', type: 'direct' },
     { name: '🏠 本地局域网', type: 'direct', 'interface-name': facts.publicIf },
-    { name: '🏢 办公内网', type: 'direct', 'interface-name': facts.officeIf },
+    facts.degradedSingleNic
+      ? { name: '🏢 办公内网', type: 'direct' }
+      : { name: '🏢 办公内网', type: 'direct', 'interface-name': facts.officeIf },
     { name: '🌐 互联网直连', type: 'direct', 'interface-name': facts.publicIf }
   ];
   const baseNames = new Set(baseProxies.map((p) => p.name));
@@ -907,7 +948,7 @@ function buildConfig(opts, facts, rulesCfg, subProxies) {
     'dns-hijack': Array.isArray(rulesCfg.tun?.dns_hijack) ? rulesCfg.tun.dns_hijack : ['any:53'],
     'route-exclude-address': Array.isArray(rulesCfg.tun?.route_exclude_address)
       ? rulesCfg.tun.route_exclude_address
-      : ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12']
+      : ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '100.64.0.0/10']
   };
 
   const enhancedMode = rulesCfg.dns.enhanced_mode || 'redir-host';
@@ -1020,7 +1061,7 @@ export async function generateConfig(opts) {
   const { cfg, hasCnIpFile, hasCnDomainFile } = buildConfig(opts, facts, rulesCfg, subProxies);
   const header = [
     '# HiNetManager (GPL-3.0) - 4 类出口 + 3 层极简规则 + 防 DNS 泄漏配置',
-    `# platform=${opts.platform} office_if=${facts.officeIf} public_if=${facts.publicIf}`,
+    `# platform=${opts.platform} office_if=${facts.officeIf} public_if=${facts.publicIf} degradedSingleNic=${facts.degradedSingleNic}`,
     ''
   ].join('\n');
   const yamlText = `${header}${toYaml(cfg)}\n`;
@@ -1031,6 +1072,7 @@ export async function generateConfig(opts) {
     platform: opts.platform,
     officeIf: facts.officeIf,
     publicIf: facts.publicIf,
+    degradedSingleNic: Boolean(facts.degradedSingleNic),
     controller: opts.portCtl,
     mixedPort: opts.portMixed,
     officePort: opts.portOffice,
@@ -1063,7 +1105,7 @@ async function main() {
     return;
   }
   const { yamlText, summary } = await generateConfig(opts);
-  if (opts.out) {
+  if (opts.out || opts.json) {
     console.log(JSON.stringify(summary, null, 2));
   } else {
     process.stdout.write(yamlText);

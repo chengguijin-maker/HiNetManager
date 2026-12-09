@@ -43,7 +43,7 @@ make hinet-windows
 
 所有 DNS、TUN、企业域名、进程规则与自定义特调均集中在 **`hinet/hinet-rules.yaml`**（不写死在代码中）：
 
-1. **不出互联网**：本机回环 → `192.168.0.0/16` 走 `🏠 本地局域网` → `10.0.0.0/8`、`172.16.0.0/12`、`office_processes`（`Feishu.exe`/`Lark.exe`/`HiChat.exe`）与 `office_domains` / `feishu_domains` 走 `🏢 办公内网`；`17820` 与 `10820` 专用端口经 `sub-rules` 走 `🏢 办公内网`。
+1. **不出互联网**：本机回环 → `192.168.0.0/16` 走 `🏠 本地局域网` → `10.0.0.0/8`、`172.16.0.0/12`、`office_processes`（`Feishu.exe`/`Lark.exe`/`HiChat.exe`）与 `office_domains` / `feishu_domains` 走 `🏢 办公内网`；`17820` 与 `10820` 专用端口经 `sub-rules` 走 `🏢 办公内网`；Windows TUN `route-exclude-address` 包含 `100.64.0.0/10`（CGNAT 专网段排除）。若检测到当前处于单网卡环境（无在线 `办公` 网卡），`gen-config.mjs` 自动优雅降级（跳过不存在的接口绑定与内网 DNS）。
 2. **自定义特调**：`custom.direct` → `🌐 互联网直连`、`custom.proxy` → `🚀 海外代理`、`custom.office` → `🏢 办公内网`。
 3. **上互联网**：`RULE-SET,cn-domain,🌐 互联网直连` + `RULE-SET,cn-ip,🌐 互联网直连,no-resolve`，其余流量 `MATCH` → `🚀 海外代理`（可在 WebUI 顶栏随时一键切换 `Rule` / `Global` / `Direct`）。
 
@@ -57,11 +57,11 @@ node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service start|sto
 node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service reload HiNetManager --json
 node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service decide HiNetManager --json
 
-# 2. 通过 hi-duo-net 统一入口（Windows 侧 --direct 可脱离 hi-runtime 独立运行）
-node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start|stop|restart|status|reload|decide [--direct]
+# 2. 通过 hi-duo-net 统一入口（支持 doctor 全面体检与 update-rules 原子更新）
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start|stop|restart|status|reload|decide|doctor|update-rules [--direct]
 
 # 3. Windows 宿主机直接调用独立控制器 hinet/hinet-ctl.mjs
-node hinet/hinet-ctl.mjs start|stop|restart|status|reload|gen-config --platform windows
+node hinet/hinet-ctl.mjs start|stop|restart|status|reload|gen-config|doctor|update-rules --platform windows
 ```
 
 - **WebUI 访问**：服务就绪后在 Windows 或 WSL2（`mirrored` 网络模式）浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。

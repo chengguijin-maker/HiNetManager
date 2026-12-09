@@ -8,6 +8,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateConfig, getDefaultPaths, parseGenArgs } from './gen-config.mjs';
@@ -85,6 +86,8 @@ function printHelp() {
   status      检查进程存活、Controller API 与 WebUI 状态
   reload      重新生成并离线校验配置，通过后原子替换并热重载（保持原 PID）
   gen-config  仅生成并执行 -t 离线校验，不启动服务
+  update-rules 原子更新 cn-domain.mrs/cn-ip.mrs/geoip.metadb/geoip.dat 并自动热重载
+  doctor      一键只读全面体检（文件、新鲜度、端口、gsudo、残留任务、网卡）
 
 常用选项:
   --foreground              前台运行（仅 start 有效，供 hi-runtime 托管）
@@ -508,6 +511,205 @@ async function cmdReload(explicitBin, passThrough) {
   };
 }
 
+function probeTcpPort(port, host = '127.0.0.1', timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const done = (up) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(up);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.on('connect', () => done(true));
+    socket.on('timeout', () => done(false));
+    socket.on('error', () => done(false));
+  });
+}
+
+function inspectFileFreshness(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return { exists: false, path: filePath, sizeBytes: 0, ageDays: null };
+  }
+  const st = fs.statSync(filePath);
+  const ageDays = Number(((Date.now() - st.mtimeMs) / 86400000).toFixed(2));
+  return { exists: true, path: filePath, sizeBytes: st.size, ageDays };
+}
+
+function checkLegacyTasks() {
+  if (process.platform !== 'win32') return { checked: false, residual: [] };
+  const residual = [];
+  for (const tn of ['\\mihomo-party', '\\v2rayN']) {
+    const res = spawnSync('schtasks.exe', ['/Query', '/TN', tn], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+    if (res.status === 0) residual.push(tn);
+  }
+  return { checked: true, residual };
+}
+
+function checkWinAdapters() {
+  if (process.platform !== 'win32') return { checked: false, adapters: {} };
+  const res = spawnSync(
+    'powershell',
+    ['-NoProfile', '-Command', "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name, Status | ConvertTo-Json -Compress"],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000 }
+  );
+  if (res.status !== 0 || !(res.stdout || '').trim()) {
+    return { checked: false, adapters: {} };
+  }
+  try {
+    const raw = JSON.parse(res.stdout.trim());
+    const list = Array.isArray(raw) ? raw : [raw];
+    const map = {};
+    for (const item of list) {
+      if (item?.Name) map[item.Name] = String(item.Status || '');
+    }
+    return {
+      checked: true,
+      adapters: {
+        office: map['办公'] || 'Missing',
+        public: map['NET'] || 'Missing',
+        metaTun: map['Meta'] || 'Missing'
+      }
+    };
+  } catch {
+    return { checked: false, adapters: {} };
+  }
+}
+
+async function cmdDoctor(explicitBin, passThrough) {
+  const rt = getRuntimePaths();
+  let binPath = null;
+  let binExists = false;
+  try {
+    binPath = resolveBinaryPath(explicitBin);
+    binExists = fs.existsSync(binPath);
+  } catch {
+    binExists = false;
+  }
+
+  const wintunBin = binPath ? path.join(path.dirname(binPath), 'wintun.dll') : null;
+  const wintunCache = path.join(rt.workDir, 'wintun.dll');
+  const gsudoPath = resolveGsudoPath();
+
+  const files = {
+    binary: { exists: binExists, path: binPath },
+    wintunBin: process.platform === 'win32' ? { exists: Boolean(wintunBin && fs.existsSync(wintunBin)), path: wintunBin } : { skipped: true },
+    wintunCache: process.platform === 'win32' ? { exists: fs.existsSync(wintunCache), path: wintunCache } : { skipped: true },
+    cnDomainMrs: inspectFileFreshness(rt.cnDomainFile),
+    cnIpMrs: inspectFileFreshness(rt.cnIpFile),
+    geoipMetadb: inspectFileFreshness(path.join(rt.workDir, 'geoip.metadb')),
+    geoipDat: inspectFileFreshness(path.join(rt.workDir, 'geoip.dat')),
+    subCacheYaml: inspectFileFreshness(rt.subCacheFile)
+  };
+
+  const portChecks = await Promise.all([19090, 17890, 17820, 10820].map(async (p) => [p, await probeTcpPort(p)]));
+  const ports = Object.fromEntries(portChecks);
+  const status = await cmdStatus(passThrough);
+  const legacyTasks = checkLegacyTasks();
+  const adapters = checkWinAdapters();
+
+  const issues = [];
+  if (!binExists) issues.push('missing_binary');
+  if (process.platform === 'win32' && !files.wintunBin.exists && !files.wintunCache.exists) issues.push('missing_wintun_dll');
+  if (process.platform === 'win32' && !gsudoPath) issues.push('missing_gsudo');
+  if (!files.cnDomainMrs.exists || !files.cnIpMrs.exists) issues.push('missing_mrs_rules');
+  for (const [p, up] of portChecks) {
+    if (!up) issues.push(`port_${p}_down`);
+  }
+  if (legacyTasks.residual.length > 0) issues.push(`legacy_tasks_present:${legacyTasks.residual.join(',')}`);
+  if (adapters.checked && adapters.adapters.metaTun !== 'Up') issues.push(`meta_tun_${adapters.adapters.metaTun}`);
+
+  return {
+    ok: issues.length === 0,
+    action: 'doctor',
+    platform: process.platform,
+    issues,
+    running: status.running,
+    pid: status.pid,
+    gsudo: process.platform === 'win32' ? { available: Boolean(gsudoPath), path: gsudoPath } : { skipped: true },
+    ports,
+    legacyTasks,
+    adapters,
+    files
+  };
+}
+
+function downloadWithFallback(urls, destPath) {
+  const tmpPath = `${destPath}.tmp-${process.pid}`;
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  let lastErr = '';
+  for (const url of urls) {
+    const res = spawnSync('curl', ['-4', '-fSL', '--connect-timeout', '10', '--max-time', '60', url, '-o', tmpPath], {
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    if (res.status === 0 && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 1024) {
+      const sizeBytes = fs.statSync(tmpPath).size;
+      fs.renameSync(tmpPath, destPath);
+      return { ok: true, path: destPath, sizeBytes, source: url };
+    }
+    lastErr = (res.stderr || '').trim().slice(0, 180) || `exit=${res.status}`;
+    if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+  }
+  return { ok: false, path: destPath, error: lastErr };
+}
+
+async function cmdUpdateRules(explicitBin, passThrough) {
+  const rt = getRuntimePaths();
+  const targets = [
+    {
+      name: 'cn-domain.mrs',
+      dest: rt.cnDomainFile,
+      urls: [
+        'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs',
+        'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs'
+      ]
+    },
+    {
+      name: 'cn-ip.mrs',
+      dest: rt.cnIpFile,
+      urls: [
+        'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs',
+        'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs'
+      ]
+    },
+    {
+      name: 'geoip.metadb',
+      dest: path.join(rt.workDir, 'geoip.metadb'),
+      urls: [
+        'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb',
+        'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb'
+      ]
+    },
+    {
+      name: 'geoip.dat',
+      dest: path.join(rt.workDir, 'geoip.dat'),
+      urls: [
+        'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat',
+        'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.dat'
+      ]
+    }
+  ];
+
+  const results = targets.map((t) => ({ name: t.name, ...downloadWithFallback(t.urls, t.dest) }));
+  const allOk = results.every((r) => r.ok);
+
+  let reloadResult = null;
+  const st = await cmdStatus(passThrough);
+  if (st.running) {
+    reloadResult = await cmdReload(explicitBin, passThrough);
+  }
+
+  return {
+    ok: allOk,
+    action: 'update-rules',
+    results,
+    reloaded: Boolean(reloadResult?.reloaded),
+    pid: reloadResult?.pid ?? st.pid
+  };
+}
+
 async function main() {
   const [subcmd, ...rest] = process.argv.slice(2);
   if (!subcmd || subcmd === '--help' || subcmd === '-h') {
@@ -531,11 +733,18 @@ async function main() {
     out = await cmdStatus(passThrough);
   } else if (subcmd === 'reload') {
     out = await cmdReload(binPath, passThrough);
+  } else if (subcmd === 'update-rules') {
+    out = await cmdUpdateRules(binPath, passThrough);
+  } else if (subcmd === 'doctor') {
+    out = await cmdDoctor(binPath, passThrough);
   } else {
-    throw new Error(`未知子命令: ${subcmd}（可用: start, stop, restart, status, reload, gen-config）`);
+    throw new Error(`未知子命令: ${subcmd}（可用: start, stop, restart, status, reload, gen-config, update-rules, doctor）`);
   }
 
   console.log(JSON.stringify(out, null, 2));
+  if (out && out.ok === false) {
+    process.exit(1);
+  }
 }
 
 main().catch((err) => {
