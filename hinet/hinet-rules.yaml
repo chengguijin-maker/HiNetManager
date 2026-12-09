@@ -1,0 +1,75 @@
+# HiNetManager 外部规则、订阅与网络配置
+# 修改本文件后执行 `node hinet/hinet-ctl.mjs reload` 即可离线校验并热重载。
+
+subscription:
+  enabled: true
+  cred_id: sublink-52oranges
+  field: secret
+
+dns:
+  enhanced_mode: fake-ip
+  fake_ip_range: "198.18.0.1/16"
+  respect_rules: true
+  listen: "127.0.0.1:15353"
+  public_nameservers:
+    - "223.5.5.5"
+    - "119.29.29.29"
+  proxy_nameservers:
+    - "https://dns.google/dns-query"
+    - "https://cloudflare-dns.com/dns-query"
+
+tun:
+  enable: true
+  stack: mixed
+  auto_route: true
+  auto_detect_interface: false
+  strict_route: false
+  dns_hijack:
+    - "any:53"
+  route_exclude_address:
+    - "127.0.0.0/8"
+    - "192.168.0.0/16"
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+
+office_processes:
+  - Feishu.exe
+  - Lark.exe
+  - HiChat.exe
+
+office_domains:
+  - hisense.com
+  - hisense.ad
+  - hmct.com
+  - sso360.cn
+
+feishu_domains:
+  - feishu.cn
+  - feishucdn.com
+  - larkoffice.com
+  - larksuite.com
+  - bytednsdoc.com
+  - byteimg.com
+  - bytescm.com
+  - bytedance.com
+  - zijieapi.com
+  - doubao.com
+  - volccdn.com
+  - volces.com
+  - snssdk.com
+  - pstatp.com
+  - bytetos.com
+  - bytegoofy.com
+  - ibytedapm.com
+
+# 唯一自定义特调区（支持域名如 example.com 或网段如 198.51.100.0/24）
+custom:
+  direct: []
+  proxy: []
+  office: []
+
+# 额外办公专用监听端口（direct_only: true 强制走办公内网直连，不受 WebUI 切组影响）
+extra_office_listeners:
+  - name: office-feishu-10820
+    port: 10820
+    direct_only: true

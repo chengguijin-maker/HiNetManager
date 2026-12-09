@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /**
- * HyNet Manager 纯 Node 服务控制器 (GPL-3.0)
+ * HiNetManager 纯 Node 服务控制器 (GPL-3.0)
  *
  * 子命令: start | stop | restart | status | reload | gen-config
- * 零外部 npm 依赖，零硬编码个人绝对路径。
+ * 零外部 npm 依赖，零硬编码个人绝对路径，支持 Windows TUN gsudo 提权与优雅停止。
  */
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateConfig, getDefaultPaths, parseGenArgs } from './gen-config.mjs';
@@ -20,59 +19,83 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 function getRuntimePaths() {
   const defaults = getDefaultPaths();
   const devLogs = process.env.DEV_LOGS?.trim() || path.join(defaults.devTmp, 'logs');
-  const tmpDir = path.join(defaults.devTmp, 'hynet-manager');
-  const logDir = path.join(devLogs, 'hynet-manager');
-  const workDir = path.join(defaults.devCache, 'hynet-manager');
+  const tmpDir = path.join(defaults.devTmp, 'HiNetManager');
+  const logDir = path.join(devLogs, 'HiNetManager');
+  const workDir = path.join(defaults.devCache, 'HiNetManager');
 
   return {
     ...defaults,
     tmpDir,
     logDir,
     workDir,
-    pidFile: path.join(tmpDir, 'hynet-manager.pid'),
-    metaFile: path.join(tmpDir, 'hynet-manager.meta.json'),
+    pidFile: path.join(tmpDir, 'HiNetManager.pid'),
+    metaFile: path.join(tmpDir, 'HiNetManager.meta.json'),
     configFile: path.join(tmpDir, 'runtime-config.yaml'),
-    logFile: path.join(logDir, 'hynet-manager.log')
+    logFile: path.join(logDir, 'HiNetManager.log')
   };
 }
 
 function resolveBinaryPath(explicitBin) {
-  const exeName = process.platform === 'win32' ? 'hynet-manager.exe' : 'hynet-manager';
+  const exeName = process.platform === 'win32' ? 'HiNetManager.exe' : 'HiNetManager';
   const candidates = [
     explicitBin,
-    process.env.HYNET_BIN?.trim(),
+    process.env.HINET_BIN?.trim(),
     path.join(REPO_ROOT, 'bin', exeName),
     path.join(REPO_ROOT, exeName),
-    path.join(REPO_ROOT, 'bin', 'hynet-manager')
+    path.join(REPO_ROOT, 'bin', 'HiNetManager')
   ].filter(Boolean);
 
   for (const p of candidates) {
     if (fs.existsSync(p)) return path.resolve(p);
   }
-  throw new Error(`未找到 hynet-manager 可执行文件，已检查: ${candidates.join(', ')}`);
+  throw new Error(`未找到 HiNetManager 可执行文件，已检查: ${candidates.join(', ')}`);
+}
+
+function resolveGsudoPath() {
+  if (process.platform !== 'win32') return null;
+  const candidates = [
+    process.env.GSUDO_PATH?.trim(),
+    'C:\\Program Files\\gsudo\\Current\\sudo.exe',
+    'C:\\Program Files\\gsudo\\Current\\gsudo.exe'
+  ].filter(Boolean);
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  const whereRes = spawnSync('where', ['gsudo'], { encoding: 'utf8', windowsHide: true });
+  if (whereRes.status === 0) {
+    const first = (whereRes.stdout || '').split(/\r?\n/)[0]?.trim();
+    if (first && fs.existsSync(first)) return first;
+  }
+  return null;
+}
+
+function isWinAdmin() {
+  if (process.platform !== 'win32') return true;
+  const res = spawnSync('net', ['session'], { encoding: 'utf8', windowsHide: true });
+  return res.status === 0;
 }
 
 function printHelp() {
-  console.log(`用法: node hynet/hynet-ctl.mjs <子命令> [选项]
+  console.log(`用法: node hinet/hinet-ctl.mjs <子命令> [选项]
 
 子命令:
-  start       生成并校验配置，启动 hynet-manager（默认后台运行，--foreground 前台托管）
-  stop        停止后台运行的 hynet-manager 并清理 PID 文件
-  restart     重启 hynet-manager（stop + start）
+  start       生成并校验配置，启动 HiNetManager（默认后台运行，--foreground 前台托管）
+  stop        停止运行的 HiNetManager（Windows TUN 自动经 gsudo 清理）并清理 PID 文件
+  restart     重启 HiNetManager（stop + start）
   status      检查进程存活、Controller API 与 WebUI 状态
   reload      重新生成并离线校验配置，通过后原子替换并热重载（保持原 PID）
   gen-config  仅生成并执行 -t 离线校验，不启动服务
 
 常用选项:
   --foreground              前台运行（仅 start 有效，供 hi-runtime 托管）
-  --bin <path>              指定 hynet-manager 二进制路径
-  --platform <wsl|windows>  目标平台（默认: wsl）
+  --bin <path>              指定 HiNetManager 二进制路径
+  --platform <wsl|windows>  目标平台（Windows 默认 windows，Linux 默认 wsl）
   --port-ctl <host:port>    Controller/WebUI 地址（默认: 127.0.0.1:19090）
   --port-mixed <port>       Mixed 代理端口（默认: 17890）
   --port-office <port>      Office 专用口（默认: 17820）
   --secret <str>            Controller API 密钥
   --rules <path>            外部规则 YAML 路径
-  --sub-cred <cred-id>      经 device-ctx cred-get 合并私有订阅节点
+  --sub-cred <cred-id>      覆盖凭据 ID 读取私有订阅
   --sub-file <path>         从本地 YAML 文件合并订阅节点
   --out <path>              指定输出配置文件路径`);
 }
@@ -99,6 +122,7 @@ function buildSafeEnv(genOpts, configPath = null) {
   const safeList = [
     genOpts.uiDir,
     genOpts.cnIpFile ? path.dirname(genOpts.cnIpFile) : null,
+    genOpts.cnDomainFile ? path.dirname(genOpts.cnDomainFile) : null,
     configPath ? path.dirname(path.resolve(configPath)) : null,
     process.env.SAFE_PATHS
   ].filter(Boolean);
@@ -118,7 +142,7 @@ function verifyConfigWithKernel(binPath, workDir, configPath, env) {
   });
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
   if (res.status !== 0 || !combined.includes('test is successful')) {
-    throw new Error(`hynet-manager -t 校验失败 (exit=${res.status}): ${combined}`);
+    throw new Error(`HiNetManager -t 校验失败 (exit=${res.status}): ${combined}`);
   }
 }
 
@@ -127,8 +151,8 @@ function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (e) {
+    return e?.code === 'EPERM';
   }
 }
 
@@ -155,19 +179,18 @@ function sleep(ms) {
 
 async function probeApi(ctlAddr, secret, pathname) {
   const headers = secret ? { Authorization: `Bearer ${secret}` } : {};
-  const res = await fetch(`http://${ctlAddr}${pathname}`, {
+  return fetch(`http://${ctlAddr}${pathname}`, {
     headers,
     signal: AbortSignal.timeout(2000)
   });
-  return res;
 }
 
-async function waitForReady(ctlAddr, secret, pid, timeoutMs = 10000) {
+async function waitForReady(ctlAddr, secret, pid, timeoutMs = 12000) {
   const deadline = Date.now() + timeoutMs;
   let lastErr = '';
   while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) {
-      throw new Error(`hynet-manager 进程 (pid=${pid}) 已提前退出，请检查日志`);
+    if (pid && !isPidAlive(pid)) {
+      throw new Error(`HiNetManager 进程 (pid=${pid}) 已提前退出，请检查日志`);
     }
     try {
       const verRes = await probeApi(ctlAddr, secret, '/version');
@@ -182,6 +205,35 @@ async function waitForReady(ctlAddr, secret, pid, timeoutMs = 10000) {
     await sleep(250);
   }
   throw new Error(`等待 Controller/WebUI 就绪超时 (${timeoutMs}ms): ${lastErr}`);
+}
+
+function findWinHiNetPid() {
+  if (process.platform !== 'win32') return null;
+  const res = spawnSync(
+    'powershell',
+    ['-NoProfile', '-Command', "(Get-Process -Name 'HiNetManager' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id)"],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000 }
+  );
+  const pid = Number((res.stdout || '').trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+function killWinProcessTree(pid, gsudoPath) {
+  const tryNormal = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 5000
+  });
+  if (tryNormal.status === 0) return true;
+  if (gsudoPath) {
+    const trySudo = spawnSync(gsudoPath, ['taskkill', '/PID', String(pid), '/T', '/F'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000
+    });
+    if (trySudo.status === 0) return true;
+  }
+  return false;
 }
 
 async function cmdGenConfig(passThrough, explicitBin) {
@@ -201,7 +253,7 @@ async function cmdStart(foreground, explicitBin, passThrough) {
   const rt = getRuntimePaths();
   const existing = readPidState(rt);
   if (existing?.alive) {
-    throw new Error(`hynet-manager 已在运行中 (pid=${existing.pid})，请先 stop 或使用 restart/reload`);
+    throw new Error(`HiNetManager 已在运行中 (pid=${existing.pid})，请先 stop 或使用 restart/reload`);
   }
   if (existing && !existing.alive && fs.existsSync(rt.pidFile)) {
     fs.rmSync(rt.pidFile, { force: true });
@@ -226,6 +278,17 @@ async function cmdStart(foreground, explicitBin, passThrough) {
     if (fs.existsSync(tmpCheckFile)) fs.rmSync(tmpCheckFile, { force: true });
   }
 
+  const needElevate = process.platform === 'win32' && summary.tunEnabled && !isWinAdmin();
+  const gsudoPath = needElevate ? resolveGsudoPath() : null;
+  if (needElevate && !gsudoPath) {
+    throw new Error('Windows 下启用了 TUN 模式且当前非管理员，但未找到 gsudo (sudo.exe)');
+  }
+
+  const spawnCmd = needElevate ? gsudoPath : binPath;
+  const spawnArgs = needElevate
+    ? ['--direct', binPath, '-d', rt.workDir, '-f', targetConfig]
+    : ['-d', rt.workDir, '-f', targetConfig];
+
   const meta = {
     binPath,
     configPath: targetConfig,
@@ -234,11 +297,12 @@ async function cmdStart(foreground, explicitBin, passThrough) {
     officePort: genOpts.portOffice,
     uiDir: genOpts.uiDir,
     secretSet: Boolean(genOpts.secret),
-    platform: genOpts.platform
+    platform: genOpts.platform,
+    elevated: needElevate
   };
 
   if (foreground) {
-    const child = spawn(binPath, ['-d', rt.workDir, '-f', targetConfig], {
+    const child = spawn(spawnCmd, spawnArgs, {
       stdio: 'inherit',
       windowsHide: true,
       env: safeEnv
@@ -246,17 +310,17 @@ async function cmdStart(foreground, explicitBin, passThrough) {
     fs.writeFileSync(rt.pidFile, `${child.pid}\n`, 'utf8');
     fs.writeFileSync(rt.metaFile, JSON.stringify(meta, null, 2), 'utf8');
 
-    const forwardSignal = (sig) => {
-      if (child.pid && isPidAlive(child.pid)) {
-        if (process.platform === 'win32') {
-          spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
-        } else {
-          child.kill(sig);
-        }
+    const cleanupChild = () => {
+      if (process.platform === 'win32') {
+        const realPid = findWinHiNetPid();
+        if (realPid) killWinProcessTree(realPid, resolveGsudoPath());
+        if (child.pid && isPidAlive(child.pid)) killWinProcessTree(child.pid, resolveGsudoPath());
+      } else if (child.pid && isPidAlive(child.pid)) {
+        child.kill('SIGTERM');
       }
     };
-    process.on('SIGINT', () => forwardSignal('SIGINT'));
-    process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+    process.on('SIGINT', cleanupChild);
+    process.on('SIGTERM', cleanupChild);
 
     const exitCode = await new Promise((resolve) => {
       child.on('exit', (code) => resolve(code ?? 0));
@@ -266,7 +330,7 @@ async function cmdStart(foreground, explicitBin, passThrough) {
   }
 
   const logFd = fs.openSync(rt.logFile, 'a');
-  const child = spawn(binPath, ['-d', rt.workDir, '-f', targetConfig], {
+  const child = spawn(spawnCmd, spawnArgs, {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     windowsHide: true,
@@ -275,15 +339,20 @@ async function cmdStart(foreground, explicitBin, passThrough) {
   fs.closeSync(logFd);
   child.unref();
 
-  fs.writeFileSync(rt.pidFile, `${child.pid}\n`, 'utf8');
+  await waitForReady(genOpts.portCtl, genOpts.secret, needElevate ? null : child.pid);
+  const realPid = needElevate ? (findWinHiNetPid() || child.pid) : child.pid;
+
+  fs.writeFileSync(rt.pidFile, `${realPid}\n`, 'utf8');
   fs.writeFileSync(rt.metaFile, JSON.stringify(meta, null, 2), 'utf8');
 
-  const versionInfo = await waitForReady(genOpts.portCtl, genOpts.secret, child.pid);
+  const verRes = await probeApi(genOpts.portCtl, genOpts.secret, '/version');
+  const versionInfo = verRes.ok ? await verRes.json() : null;
 
   return {
     ok: true,
     action: 'start',
-    pid: child.pid,
+    pid: realPid,
+    elevated: needElevate,
     version: versionInfo,
     webuiUrl: `http://${genOpts.portCtl}/ui/`,
     controller: genOpts.portCtl,
@@ -298,6 +367,29 @@ async function cmdStart(foreground, explicitBin, passThrough) {
 async function cmdStop() {
   const rt = getRuntimePaths();
   const state = readPidState(rt);
+  const gsudoPath = resolveGsudoPath();
+
+  if (process.platform === 'win32') {
+    let stopped = false;
+    let targetPid = state?.pid || null;
+    if (targetPid && isPidAlive(targetPid)) {
+      stopped = killWinProcessTree(targetPid, gsudoPath) || stopped;
+    }
+    const winKernelPid = findWinHiNetPid();
+    if (winKernelPid) {
+      targetPid = winKernelPid;
+      stopped = killWinProcessTree(winKernelPid, gsudoPath) || stopped;
+    }
+    if (fs.existsSync(rt.pidFile)) fs.rmSync(rt.pidFile, { force: true });
+    return {
+      ok: true,
+      action: 'stop',
+      stopped,
+      pid: targetPid,
+      ...(stopped ? {} : { reason: '未检测到运行中的 HiNetManager 进程' })
+    };
+  }
+
   if (!state) {
     return { ok: true, action: 'stop', stopped: false, reason: 'pid 文件不存在' };
   }
@@ -306,23 +398,14 @@ async function cmdStop() {
     return { ok: true, action: 'stop', stopped: false, pid: state.pid, reason: '进程已不在运行，已清理陈旧 pid 文件' };
   }
 
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(state.pid), '/T', '/F'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 5000
-    });
+  process.kill(state.pid, 'SIGTERM');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && isPidAlive(state.pid)) {
+    await sleep(150);
+  }
+  if (isPidAlive(state.pid)) {
+    process.kill(state.pid, 'SIGKILL');
     await sleep(200);
-  } else {
-    process.kill(state.pid, 'SIGTERM');
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline && isPidAlive(state.pid)) {
-      await sleep(150);
-    }
-    if (isPidAlive(state.pid)) {
-      process.kill(state.pid, 'SIGKILL');
-      await sleep(200);
-    }
   }
   fs.rmSync(rt.pidFile, { force: true });
 
@@ -336,29 +419,32 @@ async function cmdStatus(passThrough) {
   const ctlAddr = passThrough.includes('--port-ctl') ? opts.portCtl : (meta.controller || opts.portCtl);
   const state = readPidState(rt);
 
+  let effectivePid = state?.alive ? state.pid : null;
+  if (!effectivePid && process.platform === 'win32') {
+    effectivePid = findWinHiNetPid();
+  }
+
   let apiOk = false;
   let uiOk = false;
   let version = null;
 
-  if (state?.alive) {
-    try {
-      const verRes = await probeApi(ctlAddr, opts.secret, '/version');
-      if (verRes.ok) {
-        apiOk = true;
-        version = await verRes.json();
-      }
-      const uiRes = await probeApi(ctlAddr, opts.secret, '/ui/');
-      uiOk = uiRes.ok;
-    } catch {
-      apiOk = false;
+  try {
+    const verRes = await probeApi(ctlAddr, opts.secret, '/version');
+    if (verRes.ok) {
+      apiOk = true;
+      version = await verRes.json();
     }
+    const uiRes = await probeApi(ctlAddr, opts.secret, '/ui/');
+    uiOk = uiRes.ok;
+  } catch {
+    apiOk = false;
   }
 
   return {
     ok: true,
     action: 'status',
-    running: Boolean(state?.alive),
-    pid: state?.pid || null,
+    running: Boolean(effectivePid || apiOk),
+    pid: effectivePid,
     apiReachable: apiOk,
     webuiReachable: uiOk,
     version,
@@ -373,9 +459,9 @@ async function cmdStatus(passThrough) {
 
 async function cmdReload(explicitBin, passThrough) {
   const rt = getRuntimePaths();
-  const state = readPidState(rt);
-  if (!state?.alive) {
-    throw new Error('hynet-manager 当前未运行，无法执行热重载');
+  const statusBefore = await cmdStatus(passThrough);
+  if (!statusBefore.running) {
+    throw new Error('HiNetManager 当前未运行，无法执行热重载');
   }
 
   const meta = readMeta(rt);
@@ -386,7 +472,6 @@ async function cmdReload(explicitBin, passThrough) {
   const binPath = resolveBinaryPath(explicitBin || meta.binPath);
   const safeEnv = buildSafeEnv(genOpts, targetConfig);
 
-  // 先生成临时配置并离线校验，失败绝不覆盖运行配置
   const { summary } = await generateConfig({ ...genOpts, portCtl: ctlAddr, out: tmpReloadFile });
   try {
     verifyConfigWithKernel(binPath, rt.workDir, tmpReloadFile, safeEnv);
@@ -411,13 +496,13 @@ async function cmdReload(explicitBin, passThrough) {
     throw new Error(`Controller 热重载失败: HTTP ${res.status} ${errBody}`);
   }
 
-  const afterState = readPidState(rt);
+  const statusAfter = await cmdStatus(passThrough);
   return {
     ok: true,
     action: 'reload',
     reloaded: true,
-    pid: afterState?.pid || state.pid,
-    pidUnchanged: afterState?.pid === state.pid,
+    pid: statusAfter.pid || statusBefore.pid,
+    pidUnchanged: statusAfter.pid === statusBefore.pid,
     configPath: targetConfig,
     summary
   };

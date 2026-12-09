@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * HyNet Manager Windows 部署脚本 (GPL-3.0)
+ * HiNetManager Windows 部署脚本 (GPL-3.0)
  *
- * 将 Windows 可执行文件与纯 Node 服务脚本部署到 Windows 应用目录（默认 D:\Apps\hynet-manager），
- * 并将 WebUI 静态资源与大陆 IP 规则集同步到 Windows 缓存目录（默认 C:\dev\cache\hynet-manager）。
+ * 将 Windows 可执行文件、wintun.dll 与纯 Node 服务脚本部署到 D:\Apps\HiNetManager，
+ * 并将 WebUI 静态资源、wintun.dll、规则集与订阅缓存同步到 C:\dev\cache\HiNetManager。
  */
 
 import crypto from 'node:crypto';
@@ -23,9 +23,11 @@ function parseArgs(argv) {
   const devCache = process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache');
 
   const opts = {
-    target: path.join(defaultAppsBase, 'hynet-manager'),
-    winCache: path.join(defaultWinCacheBase, 'hynet-manager'),
-    srcCache: path.join(devCache, 'hynet-manager'),
+    appsBase: defaultAppsBase,
+    target: path.join(defaultAppsBase, 'HiNetManager'),
+    winCache: path.join(defaultWinCacheBase, 'HiNetManager'),
+    srcCache: path.join(devCache, 'HiNetManager'),
+    wintunSrc: null,
     help: false
   };
 
@@ -35,6 +37,7 @@ function parseArgs(argv) {
     else if (arg === '--target' && i + 1 < argv.length) opts.target = path.resolve(argv[++i]);
     else if (arg === '--win-cache' && i + 1 < argv.length) opts.winCache = path.resolve(argv[++i]);
     else if (arg === '--src-cache' && i + 1 < argv.length) opts.srcCache = path.resolve(argv[++i]);
+    else if (arg === '--wintun' && i + 1 < argv.length) opts.wintunSrc = path.resolve(argv[++i]);
     else throw new Error(`未知参数: ${arg}`);
   }
   return opts;
@@ -59,17 +62,23 @@ function copyFileEnsure(src, dst) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log('用法: node hynet/deploy-win.mjs [--target <dir>] [--win-cache <dir>] [--src-cache <dir>]');
+    console.log('用法: node hinet/deploy-win.mjs [--target <dir>] [--win-cache <dir>] [--src-cache <dir>] [--wintun <path>]');
     return;
   }
 
-  const exeSrc = path.join(REPO_ROOT, 'bin', 'hynet-manager.exe');
-  const exeDst = path.join(opts.target, 'bin', 'hynet-manager.exe');
+  const exeSrc = path.join(REPO_ROOT, 'bin', 'HiNetManager.exe');
+  const exeDst = path.join(opts.target, 'bin', 'HiNetManager.exe');
   copyFileEnsure(exeSrc, exeDst);
 
-  const hynetFiles = ['hynet-ctl.mjs', 'gen-config.mjs', 'hynet-rules.yaml'];
-  for (const name of hynetFiles) {
-    copyFileEnsure(path.join(__dirname, name), path.join(opts.target, 'hynet', name));
+  const wintunSrc = opts.wintunSrc || path.join(opts.appsBase, 'v2rayN', 'bin', 'wintun.dll');
+  const wintunBinDst = path.join(opts.target, 'bin', 'wintun.dll');
+  const wintunCacheDst = path.join(opts.winCache, 'wintun.dll');
+  copyFileEnsure(wintunSrc, wintunBinDst);
+  copyFileEnsure(wintunSrc, wintunCacheDst);
+
+  const hinetFiles = ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml'];
+  for (const name of hinetFiles) {
+    copyFileEnsure(path.join(__dirname, name), path.join(opts.target, 'hinet', name));
   }
 
   const uiSrc = path.join(opts.srcCache, 'ui');
@@ -80,9 +89,19 @@ function main() {
   fs.mkdirSync(opts.winCache, { recursive: true });
   fs.cpSync(uiSrc, uiDst, { recursive: true, force: true });
 
-  const cnIpSrc = path.join(opts.srcCache, 'rules', 'cn-ip.mrs');
-  const cnIpDst = path.join(opts.winCache, 'rules', 'cn-ip.mrs');
-  copyFileEnsure(cnIpSrc, cnIpDst);
+  const deployedRules = [];
+  for (const ruleName of ['cn-ip.mrs', 'cn-domain.mrs']) {
+    const src = path.join(opts.srcCache, 'rules', ruleName);
+    const dst = path.join(opts.winCache, 'rules', ruleName);
+    copyFileEnsure(src, dst);
+    deployedRules.push(dst);
+  }
+
+  const subCacheSrc = path.join(opts.srcCache, 'sub-cache.yaml');
+  const subCacheDst = path.join(opts.winCache, 'sub-cache.yaml');
+  if (fs.existsSync(subCacheSrc)) {
+    copyFileEnsure(subCacheSrc, subCacheDst);
+  }
 
   console.log(JSON.stringify({
     ok: true,
@@ -90,9 +109,12 @@ function main() {
     winCache: opts.winCache,
     deployedFiles: [
       exeDst,
-      ...hynetFiles.map((n) => path.join(opts.target, 'hynet', n)),
+      wintunBinDst,
+      wintunCacheDst,
+      ...hinetFiles.map((n) => path.join(opts.target, 'hinet', n)),
       uiDst,
-      cnIpDst
+      ...deployedRules,
+      ...(fs.existsSync(subCacheDst) ? [subCacheDst] : [])
     ]
   }, null, 2));
 }

@@ -28,6 +28,7 @@ test/config/cache*
 .vscode/
 .fleet/
 
-# HyNet Manager runtime & logs
+# HiNetManager runtime & logs
+hinet/runtime-*.yaml
 hynet/runtime-*.yaml
 *.log

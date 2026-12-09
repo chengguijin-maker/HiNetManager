@@ -1,12 +1,19 @@
-# HyNet Manager
+# HiNetManager
 
-**HyNet Manager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流与 WebUI 管理工具。
+**HiNetManager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流、防 DNS 泄漏、Windows Wintun TUN 全局接管与 WebUI 管理工具。
 
-## v1 核心目标
+## v1 核心特性
 
-- **原生适配 `hi-duo-net` 多网络分流**：支持办公网 / 公网双网卡环境下的智能出站绑定（如 WSL2 `eth0` / `eth1` 与 Windows `办公` / `NET` 网卡自动映射）。
-- **外部化规则配置与 4 桶极简分流模型**：DNS、企业域名与自定义特调全部抽离至 `hynet/hynet-rules.yaml`；订阅仅提取代理节点并自动绑定公网网卡，配合精简策略组（`🚀 海外代理` / `🏢 办公出口`）与办公专用口（默认 `17820`）实现清晰可控的分流。
-- **纯 Node 独立服务控制与 WebUI 管理**：采用 **`win_pinned`** 架构（仅运行在 Windows 宿主环境 `${APPS_ROOT}/hynet-manager/`），支持通过 `hi-runtime` 服务接口（Windows 本地 + WSL2 `win-bridge` 遥控）或零外部依赖的 `hynet/hynet-ctl.mjs` 独立完成配置生成、离线校验、启停与无中断热重载；配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`，WSL2 可经 `mirrored` 回环直访），支持内网离线使用与 `Rule` / `Global` / `Direct` 模式一键切换。
+- **原生适配 `hi-duo-net` 多网络分流与 4 类清晰出口**：
+  - `🔁 本机回环`（`direct`）
+  - `🏠 本地局域网`（`direct`，绑定公网网卡 `NET`）
+  - `🏢 办公内网`（`direct`，绑定办公网卡 `办公`）
+  - `🌐 互联网直连`（`direct`，绑定公网网卡 `NET`）
+  - `🚀 海外代理`（`select`：`⚡ 自动测速` + 订阅节点 + `🌐 互联网直连`）
+- **订阅节点自动合入**：通过 `hinet/hinet-rules.yaml` 中的凭据引用 `subscription.cred_id: sublink-52oranges` 动态拉取（不存明文 URL），仅提取 `proxies` 节点并统一绑定公网网卡 `interface-name: NET`，丢弃复杂机场分组与规则，并自动缓存至 `${DEV_CACHE}/HiNetManager/sub-cache.yaml` 供断网回退。
+- **防 DNS 泄漏与精准分流**：启用 `fake-ip`（`198.18.0.1/16`）与 `respect-rules: true`，国内直连 DNS 与 `proxy-server-nameserver` / `direct-nameserver` 绑定 `NET`，企业/飞书域通过 `nameserver-policy` 走办公 DNS 并自动加入 `fake-ip-filter`，兜底 DoH 经 `🚀 海外代理` 解析；配合本地 `cn-domain.mrs` 与 `cn-ip.mrs` 规则集实现高速分流。
+- **Windows Wintun TUN 全局接管与 `10820` 飞书纯内网专口**：支持 `stack: mixed`、`auto_route: true` 全局接管（经 `gsudo` 静默提权拉起与清理），同时保留 `10820`（`direct_only: true`）作为飞书/信鸿纯内网专用出口与 `17820` 办公专用口。
+- **独立运行 + `hi-runtime` 托管与 Fail-Open 逃生**：采用 `win_pinned` 策略仅运行在 Windows 宿主机（`${APPS_ROOT}/HiNetManager/`），支持 `hi-runtime` 统一管控（Windows 本地 + WSL2 `win-bridge` 遥控）与 `--direct` 脱离 `hi-runtime` 独立运行；`hi-duo-net` 保留 Fail-Open 逃生能力；配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`）。
 
 ## 从源码编译
 
@@ -18,77 +25,45 @@
 ### 编译命令
 
 ```bash
-# 编译 Linux amd64 版本 -> bin/hynet-manager
-make hynet-linux
+# 编译 Linux amd64 版本 -> bin/HiNetManager
+make hinet-linux
 
-# 交叉编译 Windows amd64 版本 -> bin/hynet-manager.exe（进程名 hynet-manager.exe）
-make hynet-windows
+# 交叉编译 Windows amd64 版本 -> bin/HiNetManager.exe（进程名 HiNetManager.exe）
+make hinet-windows
 ```
-
-如需指定 Go 工具链与缓存目录，可在环境变量中设置 `PATH`、`GOPATH`、`GOMODCACHE` 与 `GOCACHE` 后执行上述命令。
 
 ### 基础命令验证
 
 ```bash
-./bin/hynet-manager -v
-./bin/hynet-manager -h
+./bin/HiNetManager -v
+./bin/HiNetManager -h
 ```
 
-## 外部规则与 4 桶分流模型
+## 外部规则与 3 层分流顺序
 
-### 1. 外部规则文件：`hynet/hynet-rules.yaml`
+所有 DNS、TUN、企业域名、进程规则与自定义特调均集中在 **`hinet/hinet-rules.yaml`**（不写死在代码中）：
 
-所有 DNS 默认项、企业域名与自定义特调规则均集中在 `hynet/hynet-rules.yaml`（不写死在代码中）：
-
-- `dns`：配置 `enhanced_mode`、`listen`（默认 `127.0.0.1:15353`）与 `public_nameservers`
-- `office_domains`：海信企业内网与认证域名（如 `hisense.com`、`hisense.ad`、`hmct.com`、`sso360.cn`）
-- `feishu_domains`：飞书及字节协同相关域名
-- `custom`：唯一自定义特调区（`direct` / `proxy` / `office`），支持域名或 CIDR 网段
-
-### 2. 4 桶极简分流顺序
-
-由 `hynet/gen-config.mjs` 根据 `hynet/hynet-rules.yaml` 生成运行配置（无敏感信息示例见 `hynet/config.example.yaml`）：
-
-1. **本机与局域网**：`localhost`、`127.0.0.0/8`、`::1/128` → `🔁 本机回环`；`10.0.0.0/8`、`172.16.0.0/12` → `🏢 办公直连`；`192.168.0.0/16` → `🌐 国内直连`。
-2. **办公与飞书专用出口**：`office_domains` 与 `feishu_domains` → `🏢 办公出口`；同时专用端口 `office-mixed`（默认 `17820`）经 `sub-rules` 全部走 `🏢 办公出口`。
-3. **自定义特调项**：`custom.direct` → `🌐 国内直连`、`custom.proxy` → `🚀 海外代理`、`custom.office` → `🏢 办公出口`。
-4. **绕过大陆 IP + 全局兜底**：通过本地缓存规则集 `cn-ip.mrs`（`RULE-SET,cn-ip,🌐 国内直连,no-resolve`）绕过大陆 IP，其余流量 `MATCH` → `🚀 海外代理`；可在 WebUI 顶栏随时一键切换 `Rule` / `Global` / `Direct`。
-
-> 订阅接入：传入 `--sub-cred <cred-id>` 或 `--sub-file <path>` 时，`gen-config.mjs` 仅提取上游订阅的 `proxies` 节点并为每个远端节点自动绑定公网网卡 `interface-name`，丢弃机场冗长的分组与规则。
+1. **不出互联网**：本机回环 → `192.168.0.0/16` 走 `🏠 本地局域网` → `10.0.0.0/8`、`172.16.0.0/12`、`office_processes`（`Feishu.exe`/`Lark.exe`/`HiChat.exe`）与 `office_domains` / `feishu_domains` 走 `🏢 办公内网`；`17820` 与 `10820` 专用端口经 `sub-rules` 走 `🏢 办公内网`。
+2. **自定义特调**：`custom.direct` → `🌐 互联网直连`、`custom.proxy` → `🚀 海外代理`、`custom.office` → `🏢 办公内网`。
+3. **上互联网**：`RULE-SET,cn-domain,🌐 互联网直连` + `RULE-SET,cn-ip,🌐 互联网直连,no-resolve`，其余流量 `MATCH` → `🚀 海外代理`（可在 WebUI 顶栏随时一键切换 `Rule` / `Global` / `Direct`）。
 
 ## 服务控制与 WebUI 启动
 
-HyNet Manager 采用 **`win_pinned`** 策略（仅运行在 Windows 宿主机，默认端口：WebUI/API `127.0.0.1:19090`、Mixed `17890`、Office 专用口 `17820`），推荐经 `hi-runtime` 服务接口或 `hi-duo-net` 统一控制（Windows 本地直连，WSL2 侧自动经 `win-bridge` 遥控）：
+默认端口：WebUI/API `127.0.0.1:19090`、Mixed `17890`、Office 专用口 `17820`、飞书纯内网专口 `10820`。
 
 ```bash
 # 1. 经 hi-runtime 服务接口统一管控（Windows 本地 & WSL2 win-bridge 通用）
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service start|stop|restart|status --name hynet-manager
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service reload hynet-manager --json
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service decide hynet-manager --json
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service start|stop|restart|status --name HiNetManager
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service reload HiNetManager --json
+node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service decide HiNetManager --json
 
-# 2. 或通过 hi-duo-net 统一入口（默认走 hi-runtime，Windows 侧 --direct 可脱离 hi-runtime 独立运行）
-node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hynet-service.mjs" start|stop|restart|status|reload|decide [--direct]
+# 2. 通过 hi-duo-net 统一入口（Windows 侧 --direct 可脱离 hi-runtime 独立运行）
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start|stop|restart|status|reload|decide [--direct]
+
+# 3. Windows 宿主机直接调用独立控制器 hinet/hinet-ctl.mjs
+node hinet/hinet-ctl.mjs start|stop|restart|status|reload|gen-config --platform windows
 ```
 
-Windows 宿主机也可在 `hynet/`（或部署目录 `${APPS_ROOT}/hynet-manager/`）下直接运行独立控制器 `hynet/hynet-ctl.mjs`：
-
-```bash
-# 生成并离线校验配置，后台启动服务并等待就绪（--platform windows）
-node hynet/hynet-ctl.mjs start --platform windows
-
-# 查看进程存活、API 与 WebUI 状态
-node hynet/hynet-ctl.mjs status --platform windows
-
-# 修改 hynet/hynet-rules.yaml 后离线校验并热重载（保持原 PID 不变）
-node hynet/hynet-ctl.mjs reload --platform windows
-
-# 重启 / 停止服务 / 仅校验配置
-node hynet/hynet-ctl.mjs restart --platform windows
-node hynet/hynet-ctl.mjs stop --platform windows
-node hynet/hynet-ctl.mjs gen-config --platform windows
-```
-
-- **外层托管支持**：`start --foreground --platform windows` 支持前台直跑模式，供 Windows 侧 `hi-runtime` 直接托管保活；HyNet Manager 自身不依赖外层调度器，可完全独立运行。
 - **WebUI 访问**：服务就绪后在 Windows 或 WSL2（`mirrored` 网络模式）浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。
 
 ## 开源协议与致谢

@@ -1,0 +1,235 @@
+# HiNetManager (GPL-3.0) - 4 类出口 + 3 层极简规则 + 防 DNS 泄漏配置
+# platform=windows office_if=办公 public_if=NET
+mixed-port: 17890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: info
+ipv6: false
+external-controller: "127.0.0.1:19090"
+external-ui: ./ui
+secret: ""
+geodata-mode: true
+find-process-mode: strict
+tun:
+  enable: true
+  stack: mixed
+  auto-route: true
+  auto-detect-interface: false
+  strict-route: false
+  dns-hijack:
+    - "any:53"
+  route-exclude-address:
+    - 127.0.0.0/8
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+listeners:
+  - name: office-mixed
+    type: mixed
+    port: 17820
+    listen: 127.0.0.1
+    rule: office-subrule
+  - name: office-feishu-10820
+    type: mixed
+    port: 10820
+    listen: 127.0.0.1
+    rule: office-direct-only
+sub-rules:
+  office-subrule:
+    - "DOMAIN,localhost,🔁 本机回环"
+    - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+    - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
+    - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
+    - "MATCH,🏢 办公出口"
+  office-direct-only:
+    - "DOMAIN,localhost,🔁 本机回环"
+    - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+    - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
+    - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
+    - "MATCH,🏢 办公内网"
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "localhost.*"
+    - "+.hisense.com"
+    - "+.hisense.ad"
+    - "+.hmct.com"
+    - "+.sso360.cn"
+    - "+.feishu.cn"
+    - "+.feishucdn.com"
+    - "+.larkoffice.com"
+    - "+.larksuite.com"
+    - "+.bytednsdoc.com"
+    - "+.byteimg.com"
+    - "+.bytescm.com"
+    - "+.bytedance.com"
+    - "+.zijieapi.com"
+    - "+.doubao.com"
+    - "+.volccdn.com"
+    - "+.volces.com"
+    - "+.snssdk.com"
+    - "+.pstatp.com"
+    - "+.bytetos.com"
+    - "+.bytegoofy.com"
+    - "+.ibytedapm.com"
+  respect-rules: true
+  listen: "127.0.0.1:15353"
+  default-nameserver:
+    - "172.16.41.200#办公"
+    - "223.5.5.5#NET"
+    - "119.29.29.29#NET"
+  proxy-server-nameserver:
+    - "223.5.5.5#NET"
+    - "119.29.29.29#NET"
+  direct-nameserver:
+    - "223.5.5.5#NET"
+    - "119.29.29.29#NET"
+  nameserver:
+    - "https://dns.google/dns-query#🚀 海外代理"
+    - "https://cloudflare-dns.com/dns-query#🚀 海外代理"
+  nameserver-policy:
+    "+.hisense.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.hisense.ad":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.hmct.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.sso360.cn":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.feishu.cn":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.feishucdn.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.larkoffice.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.larksuite.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.bytednsdoc.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.byteimg.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.bytescm.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.bytedance.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.zijieapi.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.doubao.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.volccdn.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.volces.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.snssdk.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.pstatp.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.bytetos.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.bytegoofy.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+    "+.ibytedapm.com":
+      - "172.16.41.200#办公"
+      - "172.16.41.199#办公"
+      - "172.16.35.20#办公"
+proxies:
+  - name: "🔁 本机回环"
+    type: direct
+  - name: "🏠 本地局域网"
+    type: direct
+    interface-name: NET
+  - name: "🏢 办公内网"
+    type: direct
+    interface-name: 办公
+  - name: "🌐 互联网直连"
+    type: direct
+    interface-name: NET
+proxy-groups:
+  - name: "🚀 海外代理"
+    type: select
+    proxies:
+      - "🌐 互联网直连"
+  - name: "🏢 办公出口"
+    type: select
+    proxies:
+      - "🏢 办公内网"
+      - "🌐 互联网直连"
+rules:
+  - "DOMAIN,localhost,🔁 本机回环"
+  - "DOMAIN-SUFFIX,localhost,🔁 本机回环"
+  - "IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve"
+  - "IP-CIDR6,::1/128,🔁 本机回环,no-resolve"
+  - "IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve"
+  - "IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve"
+  - "IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve"
+  - "PROCESS-NAME,Feishu.exe,🏢 办公内网"
+  - "PROCESS-NAME,Lark.exe,🏢 办公内网"
+  - "PROCESS-NAME,HiChat.exe,🏢 办公内网"
+  - "DOMAIN-SUFFIX,hisense.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,hisense.ad,🏢 办公内网"
+  - "DOMAIN-SUFFIX,hmct.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,sso360.cn,🏢 办公内网"
+  - "DOMAIN-SUFFIX,feishu.cn,🏢 办公内网"
+  - "DOMAIN-SUFFIX,feishucdn.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,larkoffice.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,larksuite.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,bytednsdoc.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,byteimg.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,bytescm.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,bytedance.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,zijieapi.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,doubao.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,volccdn.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,volces.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,snssdk.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,pstatp.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,bytetos.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,bytegoofy.com,🏢 办公内网"
+  - "DOMAIN-SUFFIX,ibytedapm.com,🏢 办公内网"
+  - "MATCH,🚀 海外代理"

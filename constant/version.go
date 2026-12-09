@@ -5,6 +5,6 @@ var (
 	Version    = "1.10.0"
 	BuildTime  = "unknown time"
 	MihomoName = "mihomo"
-	AppName    = "HyNet Manager"
+	AppName    = "HiNetManager"
 	Upstream   = "MetaCubeX/mihomo"
 )
