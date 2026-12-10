@@ -70,6 +70,9 @@ hinet-linux:
 hinet-windows:
 	GOOS=windows GOARCH=amd64 $(GOBUILD) -o $(BINDIR)/$(NAME).exe
 
+hinet-desktop:
+	cd desktop && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-H=windowsgui -w -s -buildid=" -o ../$(BINDIR)/HiNetDesktop.exe .
+
 hynet-linux: hinet-linux
 
 hynet-windows: hinet-windows

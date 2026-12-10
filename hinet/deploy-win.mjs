@@ -74,6 +74,12 @@ function main() {
   const sysproxyDst = path.join(opts.target, 'bin', 'sysproxy.exe');
   copyFileEnsure(sysproxySrc, sysproxyDst);
 
+  const desktopSrc = path.join(REPO_ROOT, 'bin', 'HiNetDesktop.exe');
+  const desktopDst = path.join(opts.target, 'bin', 'HiNetDesktop.exe');
+  if (fs.existsSync(desktopSrc)) {
+    copyFileEnsure(desktopSrc, desktopDst);
+  }
+
   const wintunSrc = opts.wintunSrc || path.join(opts.appsBase, 'v2rayN', 'bin', 'wintun.dll');
   const wintunBinDst = path.join(opts.target, 'bin', 'wintun.dll');
   const wintunCacheDst = path.join(opts.winCache, 'wintun.dll');
@@ -138,6 +144,7 @@ function main() {
     deployedFiles: [
       exeDst,
       sysproxyDst,
+      ...(fs.existsSync(desktopDst) ? [desktopDst] : []),
       wintunBinDst,
       wintunCacheDst,
       path.join(opts.target, 'package.json'),

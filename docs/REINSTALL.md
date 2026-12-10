@@ -38,8 +38,10 @@ cd "${DEV_ROOT}/workspace/HiNetManager"
 # 安装 Node 依赖（standard yaml 库）
 npm install
 
-# 编译 Linux amd64 (bin/HiNetManager) 与 Windows amd64 (bin/HiNetManager.exe)
-make hinet-linux && make hinet-windows
+# 编译 Linux amd64 (bin/HiNetManager)、Windows amd64 (bin/HiNetManager.exe) 与桌面托盘客户端 (bin/HiNetDesktop.exe)
+export GOCACHE="${DEV_CACHE}/go-build"
+export GOMODCACHE="${DEV_CACHE}/go/pkg/mod"
+make hinet-linux && make hinet-windows && make hinet-desktop
 
 # 校验版本输出与单测
 ./bin/HiNetManager -v
@@ -72,7 +74,7 @@ node --test hinet/tests/*.test.mjs
    # 若为 strict 模式且未放行，执行：
    node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/device-ctx.mjs" fs-allow "${APPS_ROOT}\\HiNetManager" --confirmed
    ```
-2. 执行部署脚本同步二进制、控制器与规则模板至 `${APPS_ROOT}/HiNetManager/`：
+2. 执行部署脚本同步二进制（`HiNetManager.exe`、`HiNetDesktop.exe`、`wintun.dll`、`sysproxy.exe`）、控制器与规则模板至 `${APPS_ROOT}/HiNetManager/`：
    ```bash
    node hinet/deploy-win.mjs
    ```
@@ -95,10 +97,11 @@ node --test hinet/tests/*.test.mjs
 
 ## 6. 启动与端到端验收
 
-1. **两级离线 Dry-Run + 启动服务**：
+1. **两级离线 Dry-Run + 启动服务（含桌面托盘客户端）**：
    ```bash
    node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" dry-run
    node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start
+   node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" desktop --minimized
    ```
 2. **全面体检**（确认 `ok: true` 且 `issues` 与 `legacyTasks.residual` 均为空）：
    ```bash
@@ -107,7 +110,7 @@ node --test hinet/tests/*.test.mjs
 3. **双 WebUI 与连通性验证**：
    - 浏览器打开 `http://127.0.0.1:19091/`（HiNet 全局中心控制台）与 `http://127.0.0.1:19090/ui/`（Zashboard 实时面板），确认面板加载正常；
    - 分别在 Windows 与 WSL2 验证公网裸连（如 `baidu.com` / `google.com`）与 `127.0.0.1:10820`（飞书/信鸿办公专口）及 `127.0.0.1:17890`（主混合代理口）可用性；
-   - **后续二次开发**：如需修改规则或调试 Hub，务必使用 `node hinet/hinet-ctl.mjs dev-sandbox start --platform windows`（独立 `29090`/`29091` 端口 + 强制无 TUN），禁止直接对线上主实例试错。
+   - **后续二次开发**：如需修改规则或调试 Hub，务必使用 `node hinet/hinet-ctl.mjs dev-sandbox start --platform windows`（独立 `29090`/`29091` 端口 + 强制无 TUN），桌面端调试可使用 `hinet-service.mjs desktop --sandbox` 或 `HiNetDesktop.exe --hub-url http://127.0.0.1:29091/`，禁止直接对线上主实例试错。
 
 ## 7. 常见重装坑速查与安全卸载
 

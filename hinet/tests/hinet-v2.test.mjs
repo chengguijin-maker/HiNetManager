@@ -12,7 +12,7 @@ import {
   parseGenArgs,
   simulateTraffic
 } from '../gen-config.mjs';
-import { createSnapshot, getRuntimePaths, listSnapshots, restoreSnapshotFiles } from '../hinet-ctl.mjs';
+import { cmdDesktop, createSnapshot, getRuntimePaths, listSnapshots, restoreSnapshotFiles } from '../hinet-ctl.mjs';
 import { startHubServer } from '../hub-server.mjs';
 import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
 
@@ -270,4 +270,18 @@ test('getRuntimePaths(sandboxDir) isolates all mutable paths and snapshots from 
   } finally {
     fs.rmSync(sbxDir, { recursive: true, force: true });
   }
+});
+
+test('cmdDesktop --status --sandbox and hub-ui v3.0 assets are wired properly', async () => {
+  const st = await cmdDesktop(['--status', '--sandbox']);
+  assert.equal(st.ok, true);
+  assert.equal(st.action, 'desktop:status');
+  assert.equal(st.sandbox, true);
+  assert.equal(st.hubUrl, 'http://127.0.0.1:29091/');
+
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'hub-ui', 'index.html'), 'utf8');
+  assert.ok(html.includes('id="sandboxBadge"'));
+  assert.ok(html.includes('id="zashboardFrame"'));
+  assert.ok(html.includes('id="btnAddSub"'));
+  assert.ok(html.includes('id="simSamples"'));
 });

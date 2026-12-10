@@ -34,3 +34,4 @@ hynet/runtime-*.yaml
 *.log
 node_modules/
 bin/sysproxy.exe
+bin/HiNetDesktop.exe

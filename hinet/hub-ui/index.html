@@ -11,6 +11,7 @@
     <div class="brand">
       <span class="logo">HiNetManager</span>
       <span class="badge" id="statusBadge">检测中...</span>
+      <span class="badge sandbox hidden" id="sandboxBadge">🧪 隔离开发沙箱 (无 TUN | 零干扰线上)</span>
       <span class="meta" id="metaSummary">-</span>
     </div>
     <div class="controls">
@@ -31,6 +32,11 @@
       <button id="btnApply" class="btn primary">安全应用并热重载</button>
     </div>
   </header>
+
+  <div class="status-strip" id="statusStrip">
+    <div class="capsules" id="nicCapsules"></div>
+    <div class="capsules" id="portCapsules"></div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
 
@@ -56,7 +62,15 @@
           <div class="inline-form">
             <input id="newListenerName" placeholder="名称 (如 office-10820)" />
             <input id="newListenerPort" type="number" placeholder="端口" />
-            <input id="newListenerTarget" placeholder="目标出口 (🏢 办公内网)" value="🏢 办公内网" />
+            <select id="newListenerTarget">
+              <option value="🏢 办公内网">🏢 办公内网</option>
+              <option value="🌐 互联网直连">🌐 互联网直连</option>
+              <option value="🚀 海外代理">🚀 海外代理</option>
+              <option value="⚡ 自动测速">⚡ 自动测速</option>
+              <option value="🛡️ 故障转移">🛡️ 故障转移</option>
+              <option value="🏢 办公出口">🏢 办公出口</option>
+            </select>
+            <input id="newListenerRemark" placeholder="备注可选 (如 飞书专用)" />
             <button id="btnAddListener" class="btn small">添加专道</button>
           </div>
         </div>
@@ -88,13 +102,27 @@
         <div class="card">
           <div class="card-head">
             <h3>订阅源 (凭据已脱敏，绝不回传明文 URL)</h3>
-            <button id="btnRefreshProviders" class="btn small">刷新节点</button>
+            <button id="btnRefreshProviders" class="btn small">全部刷新</button>
           </div>
           <div id="subsList" class="list"></div>
+          <div class="sub-add-box">
+            <h4>➕ 新增订阅源</h4>
+            <div class="inline-form">
+              <select id="newSubType">
+                <option value="cred">device-ctx 凭据 ID</option>
+                <option value="url">订阅 URL</option>
+              </select>
+              <input id="newSubId" placeholder="ID (如 sub-backup)" />
+              <input id="newSubName" placeholder="名称 (如 备用机场)" />
+              <input id="newSubSource" placeholder="凭据 ID 或 https://..." />
+              <input id="newSubPrefix" placeholder="节点前缀可选 (如 备用-)" />
+              <button id="btnAddSub" class="btn small primary">添加订阅源</button>
+            </div>
+          </div>
         </div>
         <div class="card">
           <h3>单链接导入 (ConvertsV2Ray, 每行一条 URI)</h3>
-          <textarea id="txtShareLinks" rows="10" placeholder="vless://...&#10;hy2://...&#10;ss://..."></textarea>
+          <textarea id="txtShareLinks" rows="12" placeholder="vless://...&#10;hy2://...&#10;ss://..."></textarea>
           <p class="hint">修改后请点击顶部「两级 Dry-Run 校验」与「安全应用并热重载」。</p>
         </div>
       </div>
@@ -103,13 +131,25 @@
     <section id="tab-simulator" class="panel">
       <div class="card">
         <h3>P1–P6 规则与 DNS 模拟器</h3>
+        <div class="sample-chips" id="simSamples">
+          <button type="button" class="chip" data-target="open.feishu.cn" data-process="" data-inport="">飞书域名</button>
+          <button type="button" class="chip" data-target="tvjira.hisense.com" data-process="" data-inport="">海信内网</button>
+          <button type="button" class="chip" data-target="www.msftconnecttest.com" data-process="" data-inport="">微软 NCSI</button>
+          <button type="button" class="chip" data-target="www.baidu.com" data-process="" data-inport="">国内百度</button>
+          <button type="button" class="chip" data-target="github.com" data-process="" data-inport="">海外 GitHub</button>
+          <button type="button" class="chip" data-target="api.github.com" data-process="" data-inport="10820">10820 专口</button>
+        </div>
         <div class="inline-form">
           <input id="simTarget" placeholder="域名或 IP (如 www.google.com / tvjira.hisense.com / 10.11.92.1)" value="www.google.com" />
           <input id="simProcess" placeholder="进程名可选 (如 Feishu.exe)" />
           <input id="simInPort" type="number" placeholder="入站端口可选 (如 10820)" />
           <button id="btnSimulate" class="btn primary">执行模拟</button>
         </div>
-        <pre id="simResult" class="codebox">点击「执行模拟」查看命中层级、规则、出口组、实际网卡与 DNS 上游...</pre>
+        <div id="simVisualCard" class="sim-card hidden"></div>
+        <details id="simRawDetails" class="raw-details">
+          <summary>查看原始模拟 JSON</summary>
+          <pre id="simResult" class="codebox">点击「执行模拟」查看命中层级、规则、出口组、实际网卡与 DNS 上游...</pre>
+        </details>
       </div>
     </section>
 
@@ -133,7 +173,11 @@
     </section>
 
     <section id="tab-zashboard" class="panel">
-      <iframe class="zashboard-frame" src="http://127.0.0.1:19090/ui/" title="Zashboard 实时面板"></iframe>
+      <div class="zashboard-toolbar">
+        <span>内核 WebUI 地址：<code id="zashboardUrlText">-</code></span>
+        <a id="btnOpenZashboard" class="btn small primary" href="http://127.0.0.1:19090/ui/" target="_blank" rel="noopener">↗ 在外部浏览器打开 Zashboard</a>
+      </div>
+      <iframe id="zashboardFrame" class="zashboard-frame" title="Zashboard 实时面板"></iframe>
     </section>
   </main>
 

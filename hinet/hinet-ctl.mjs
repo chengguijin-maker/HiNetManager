@@ -133,6 +133,8 @@ function printHelp() {
   update-rules  原子更新 4 个 .mrs 规则集与 GeoIP 并自动触发热重载
   doctor        一键只读全面体检（二进制/wintun/sysproxy/规则/端口/gsudo/残留任务/网卡/Hub）
   hub           单独启动 HiNet 全局中心 Web 控制台 (127.0.0.1:19091)
+  desktop       启动/管理 HiNetDesktop 系统托盘与 WebView2 桌面客户端（--minimized | --sandbox | --stop | --status）
+  dev-sandbox   管理隔离双实例开发沙箱（start | stop | status，端口 +10000 且强制无 TUN）
   gen-config    仅生成并执行 -t 离线校验，不启动服务
 
 常用选项:
@@ -1425,6 +1427,82 @@ export async function cmdDevSandbox(action = 'status', explicitBin = null, passT
   };
 }
 
+export async function cmdDesktop(passThrough = []) {
+  let minimized = false;
+  let sandbox = false;
+  let stop = false;
+  let statusOnly = false;
+  let hubUrl = '';
+
+  for (let i = 0; i < passThrough.length; i++) {
+    const a = passThrough[i];
+    if (a === '--minimized') minimized = true;
+    else if (a === '--sandbox') sandbox = true;
+    else if (a === '--stop') stop = true;
+    else if (a === '--status') statusOnly = true;
+    else if (a === '--hub-url' && i + 1 < passThrough.length) hubUrl = passThrough[++i];
+  }
+
+  const defaults = getDefaultPaths();
+  const rt = sandbox
+    ? getRuntimePaths(path.join(defaults.devTmp, 'HiNetManager', 'dev-sandbox'))
+    : getRuntimePaths();
+  const effectiveHubUrl = hubUrl || (sandbox ? 'http://127.0.0.1:29091/' : `http://127.0.0.1:${DEFAULT_HUB_PORT}/`);
+  const desktopPidFile = path.join(rt.tmpDir, 'HiNetDesktop.pid');
+  const desktopExe = process.env.HINET_DESKTOP_BIN?.trim() || path.join(REPO_ROOT, 'bin', 'HiNetDesktop.exe');
+
+  if (statusOnly) {
+    const st = readSinglePidFile(desktopPidFile);
+    return {
+      ok: true,
+      action: 'desktop:status',
+      sandbox,
+      running: Boolean(st?.alive),
+      pid: st?.alive ? st.pid : null,
+      hubUrl: effectiveHubUrl,
+      desktopExe
+    };
+  }
+
+  if (stop) {
+    const stopRes = await stopPidFileOnly(desktopPidFile, 'desktop');
+    return {
+      ok: true,
+      action: 'desktop:stop',
+      sandbox,
+      ...stopRes
+    };
+  }
+
+  if (!fs.existsSync(desktopExe)) {
+    throw new Error(`未找到 HiNetDesktop.exe: ${desktopExe}`);
+  }
+
+  fs.mkdirSync(rt.tmpDir, { recursive: true });
+  const existing = readSinglePidFile(desktopPidFile);
+  const args = ['--hub-url', effectiveHubUrl, ...(minimized ? ['--minimized'] : [])];
+  const child = spawn(desktopExe, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  child.unref();
+
+  if (!existing?.alive) {
+    fs.writeFileSync(desktopPidFile, `${child.pid}\n`, 'utf8');
+  }
+
+  return {
+    ok: true,
+    action: existing?.alive ? 'desktop:wake' : 'desktop:start',
+    sandbox,
+    pid: existing?.alive ? existing.pid : child.pid,
+    hubUrl: effectiveHubUrl,
+    minimized,
+    desktopExe
+  };
+}
+
 async function main() {
   const [subcmd, ...rest] = process.argv.slice(2);
   if (!subcmd || subcmd === '--help' || subcmd === '-h') {
@@ -1491,6 +1569,8 @@ async function main() {
     const action = passThrough.find((a) => !a.startsWith('-')) || 'status';
     const filtered = passThrough.filter((a) => a !== action);
     out = await cmdDevSandbox(action, binPath, filtered);
+  } else if (subcmd === 'desktop') {
+    out = await cmdDesktop(passThrough);
   } else {
     throw new Error(`未知子命令: ${subcmd}`);
   }

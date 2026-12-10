@@ -1,11 +1,11 @@
 # HiNetManager
 
-**HiNetManager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流、防 DNS 泄漏、Windows Wintun TUN / 系统代理接管与全局中心 Web 控制台管理工具（当前版本 **v2.0**）。
+**HiNetManager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流、防 DNS 泄漏、Windows Wintun TUN / 系统代理接管与全局中心 Web / 桌面客户端管理工具（当前版本 **v3.0**）。
 
 ## 双 WebUI 入口
 
-- **HiNet 全局中心 Web 控制台**：`http://127.0.0.1:19091/`（集成全局分流与专道、订阅与单链接、6 层规则与 DNS 模拟器、快照回滚与全面体检，写操作严格校验 `127.0.0.1` / `localhost` 来源）。
-- **Zashboard 实时面板**：`http://127.0.0.1:19090/ui/`（原生实时连接、节点测速与策略组切换面板，亦可直接在全局中心控制台内嵌页签访问）。
+- **HiNet 全局中心 Web 控制台**：`http://127.0.0.1:19091/`（支持多订阅源可视化增删与单源独立刷新、动态 Zashboard 地址注入、顶部 `办公`/`NET`/`Meta TUN` 三网卡与核心端口态势胶囊、P2 专道预设目标选择、P1–P6 规则与 DNS 可视化模拟器及样例芯片、快照回滚与全面体检；写操作严格校验 `127.0.0.1` / `localhost` 来源）。
+- **Zashboard 实时面板**：`http://127.0.0.1:19090/ui/`（原生实时连接、节点测速与策略组切换面板，亦可直接在全局中心控制台内嵌页签动态加载或外部浏览器打开）。
 
 ## v2.0 核心架构与成熟组件复用
 
@@ -27,6 +27,29 @@
 - **防 DNS 泄漏与 6 层优先级规则 + 模拟器**：
   - 开启 `unified-delay: true`、`tcp-concurrent: true`、`global-client-fingerprint: chrome`、`dns.enhanced-mode: redir-host`、`sniffer`（HTTP/TLS/QUIC 嗅探）与纯 IP DoH `fallback`（`1.1.1.1` / `8.8.8.8`），并将微软 NCSI（`msftconnecttest.com` / `msftncsi.com`）自动加入直连与嗅探跳过列表；
   - 6 层规则顺序：**P1** `route_exclude_address` → **P2** `app_listeners`（`inPort` 专道）→ **P3** `bypass_processes` / `office_processes` → **P4** NCSI & `custom.{office,direct,proxy}` → **P5** 回环/内网 & `office_domains`/`feishu_domains` & `gfw`/`cn-domain`/`cn-ip` → **P6** `MATCH,🚀 海外代理`；提供 `simulate` 命令与 Web 模拟器实时推演匹配路径。
+
+## v3.0 Go 原生系统托盘 + WebView2 本地桌面客户端（`HiNetDesktop.exe`）
+
+- **架构定位与物理隔离**：极轻量独立 Go + `go-webview2` 桌面壳，与后台 `HiNetManager` 网络服务完全物理隔离；采用「托盘守护 + `--window-worker` WebView2 子进程」架构，点击窗口右上角 `×` 关闭即彻底销毁渲染子进程并释放 WebView2 内存，托盘常驻右下角随时秒开，**退出托盘绝不影响后台网络 / TUN 持续运行**。
+- **托盘能力**：
+  - **四色状态指示灯**（每 5 秒轮询 `/api/overview`）：绿色 = `tun`、蓝色 = `system_proxy`、琥珀色 = `port_only` 或 `dev-sandbox`、红色 = 离线；
+  - **交互操作**：左键单击/双击打开或置顶窗口（单实例 Named Mutex 互斥唤醒）；右键菜单支持一键切换 3 种接管模式、2 种分流场景、打开全局中心 / Zashboard 面板、立即刷新与退出托盘。
+- **编译与部署**：
+  ```bash
+  export PATH="${APPS_ROOT}/go/bin:$PATH"
+  export GOCACHE="${DEV_CACHE}/go-build"
+  export GOMODCACHE="${DEV_CACHE}/go/pkg/mod"
+  make hinet-desktop                      # 产出 bin/HiNetDesktop.exe
+  node hinet/deploy-win.mjs               # 自动同步至 ${APPS_ROOT}\HiNetManager\bin\
+  ```
+- **启动与沙箱调试**：
+  ```bash
+  # 启动/查看/停止桌面托盘客户端（或在 network-split.ps1 选择 -Action HiNet-Desktop / 菜单 19）
+  node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" desktop [--minimized] [--sandbox] [--stop] [--status]
+
+  # 日常开发连接隔离沙箱（29091）
+  HiNetDesktop.exe --hub-url http://127.0.0.1:29091/
+  ```
 
 ## 安全变更与双实例隔离开发规范（防断网铁律）
 
@@ -55,6 +78,9 @@ make hinet-linux
 # 交叉编译 Windows amd64 版本 -> bin/HiNetManager.exe
 make hinet-windows
 
+# 编译 Go 原生系统托盘 + WebView2 桌面客户端 -> bin/HiNetDesktop.exe
+GOCACHE="${DEV_CACHE}/go-build" GOMODCACHE="${DEV_CACHE}/go/pkg/mod" make hinet-desktop
+
 # 安装 Node 依赖（yaml）并运行单元测试
 npm install
 node --test hinet/tests/*.test.mjs
@@ -76,6 +102,7 @@ node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" set-mode <tun|
 node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" set-profile <company_direct|cn_anti_gfw>
 node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" simulate --domain github.com
 node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" dev-sandbox <start|stop|status>
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" desktop [--minimized] [--sandbox] [--stop] [--status]
 ```
 
 ## 重装与换机恢复
