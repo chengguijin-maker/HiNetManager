@@ -1,77 +1,89 @@
 # HiNetManager
 
-**HiNetManager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流、防 DNS 泄漏、Windows Wintun TUN 全局接管与 WebUI 管理工具。
+**HiNetManager** 是基于开源项目 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 按 **GPL-3.0** 协议派生构建的多网络分流、防 DNS 泄漏、Windows Wintun TUN / 系统代理接管与全局中心 Web 控制台管理工具（当前版本 **v2.0**）。
 
-## v1 核心特性
+## 双 WebUI 入口
 
-- **原生适配 `hi-duo-net` 多网络分流与 4 类清晰出口**：
-  - `🔁 本机回环`（`direct`）
-  - `🏠 本地局域网`（`direct`，绑定公网网卡 `NET`）
-  - `🏢 办公内网`（`direct`，绑定办公网卡 `办公`）
-  - `🌐 互联网直连`（`direct`，绑定公网网卡 `NET`）
-  - `🚀 海外代理`（`select`：默认首选 **`🌐 互联网直连`**，可选 `⚡ 自动测速` 与全部订阅节点）
-- **订阅节点自动合入**：通过 `hinet/hinet-rules.yaml` 中的凭据引用 `subscription.cred_id: sublink-52oranges` 动态拉取（不存明文 URL），仅提取 `proxies` 节点并统一绑定公网网卡 `interface-name: NET`，丢弃复杂机场分组与规则，并自动缓存至 `${DEV_CACHE}/HiNetManager/sub-cache.yaml` 供断网回退。
-- **防 DNS 泄漏与精准分流**：启用 `dns.enhanced-mode: redir-host`、`respect-rules: true` 与 `sniffer`（HTTP/TLS/QUIC 嗅探），国内直连 DNS 与 `proxy-server-nameserver` / `direct-nameserver` 绑定 `NET`，企业/飞书域通过 `nameserver-policy` 走办公 DNS，兜底采用纯 IP DoH `fallback`（`1.1.1.1`/`8.8.8.8`）；配合本地 `cn-domain.mrs`、`cn-ip.mrs` 与 `geoip.metadb`/`geoip.dat` 实现高速防泄漏分流。
-- **Windows Wintun TUN 全局接管与 `10820` 飞书纯内网专口**：TUN 固定 **`stack: gvisor` + `mtu: 1400` + `gso: false`**（原生兼容 WSL2 `mirrored` 模式并排除 `100.64.0.0/10` 等内网/CGNAT 网段），经 `gsudo` 静默提权拉起与清理；默认启用 `allow-lan: true`（`bind-address: "*"`，允许局域网与跨机访问 `17890` 主代理 / `17820` 办公备用 / `10820` 飞书纯内网专口；`19090` WebUI 保持仅监听 `127.0.0.1`），已全面替代原 `v2rayN`（`10808`）与 `ClashParty`。
-- **独立运行 + `hi-runtime` 托管与 Fail-Open 逃生**：采用 `win_pinned` 策略仅运行在 Windows 宿主机（`${APPS_ROOT}/HiNetManager/`），支持 `hi-runtime` 统一管控（Windows 本地 + WSL2 `win-bridge` 遥控）与 `--direct` 脱离 `hi-runtime` 独立运行；`hi-duo-net` 保留 Fail-Open 逃生能力；配套自包含静态 WebUI（基于 `Zephyruso/zashboard`，默认监听 `127.0.0.1:19090/ui/`）。
+- **HiNet 全局中心 Web 控制台**：`http://127.0.0.1:19091/`（集成全局分流与专道、订阅与单链接、6 层规则与 DNS 模拟器、快照回滚与全面体检，写操作严格校验 `127.0.0.1` / `localhost` 来源）。
+- **Zashboard 实时面板**：`http://127.0.0.1:19090/ui/`（原生实时连接、节点测速与策略组切换面板，亦可直接在全局中心控制台内嵌页签访问）。
+
+## v2.0 核心架构与成熟组件复用
+
+- **原生适配器与成熟组件复用**：
+  - 使用标准 `yaml`（`^2.7.0`）库读写 `hinet/hinet-rules.yaml` 与生成运行态配置，零手写缩进解析；
+  - 使用内核原生 `proxy-providers`（支持多订阅 `subscriptions`，凭据引用 `cred_id: sublink-52oranges`，不存明文 URL）与 `share_links`（通过内核原生 `ConvertsV2Ray` 解析单链接，自动缓存至 `${DEV_CACHE}/HiNetManager/providers/`）；
+  - 使用内核原生 HTTP `rule-providers`（预置 `gfw` / `cn-domain` / `cn-ip` / `private-domain` 共 4 个 `.mrs` 规则集 + `geoip.metadb` / `geoip.dat`）；
+  - 集成开源 `getlantern/sysproxy-cmd`（`bin/sysproxy.exe`）实现可靠的 Windows 系统代理接管与清理。
+- **三种接管模式（`takeover_mode`）**：
+  - `tun`（默认）：Windows Wintun TUN 全局接管，固定 **`stack: gvisor` + `mtu: 1400` + `gso: false`**（原生兼容 WSL2 `mirrored` 模式，排除 `100.64.0.0/10` / `224.0.0.0/4` 等内网与组播段），经 `gsudo` 静默提权拉起与清理；
+  - `system_proxy`：通过 `bin/sysproxy.exe` 接管 Windows 系统代理；
+  - `port_only`：仅监听本地代理端口，不接管全局流量。
+- **双网络场景（`profile_mode`）**：
+  - `company_direct`（默认）：`🚀 海外代理` 首选 `🌐 互联网直连`，适合日常办公与内网优先；
+  - `cn_anti_gfw`：启用 `RULE-SET,gfw,🚀 海外代理`，`🚀 海外代理` 首选 `⚡ 自动测速`（`url-test`），`dns.fallback` 绑定 `#⚡ 自动测速`。
+- **通用 P2 入口应用专道（`app_listeners`）与 4 类出口**：
+  - 4 类清晰出口：`🔁 本机回环`、`🏠 本地局域网`（`NET`）、`🏢 办公内网`（`办公`）、`🌐 互联网直连`（`NET`），配合 `🚀 海外代理` / `⚡ 自动测速` / `🛡️ 故障转移`；
+  - 支持自定义入口专道 `app_listeners`（默认保留 `10820` 作为 `飞书 / lark-cli 纯办公内网专道`，`17820` 作为 `office-mixed` 办公备用口），默认 `allow-lan: true`（`bind-address: "*"`）。
+- **防 DNS 泄漏与 6 层优先级规则 + 模拟器**：
+  - 开启 `unified-delay: true`、`tcp-concurrent: true`、`global-client-fingerprint: chrome`、`dns.enhanced-mode: redir-host`、`sniffer`（HTTP/TLS/QUIC 嗅探）与纯 IP DoH `fallback`（`1.1.1.1` / `8.8.8.8`），并将微软 NCSI（`msftconnecttest.com` / `msftncsi.com`）自动加入直连与嗅探跳过列表；
+  - 6 层规则顺序：**P1** `route_exclude_address` → **P2** `app_listeners`（`inPort` 专道）→ **P3** `bypass_processes` / `office_processes` → **P4** NCSI & `custom.{office,direct,proxy}` → **P5** 回环/内网 & `office_domains`/`feishu_domains` & `gfw`/`cn-domain`/`cn-ip` → **P6** `MATCH,🚀 海外代理`；提供 `simulate` 命令与 Web 模拟器实时推演匹配路径。
+
+## 安全变更与双实例隔离开发规范（防断网铁律）
+
+1. **两级离线 Dry-Run 护栏**：所有配置修改、模式/场景切换或热重载均强制先执行 `dry-run`：
+   - **Stage 1**：调用 `HiNetManager.exe -t` 校验 YAML 与规则语法；
+   - **Stage 2**：自动生成禁用 TUN（`tun.enable: false`）与动态空闲端口的旁路沙箱实例（≤4s），校验 `/version`、`/proxies`、`/providers/proxies`、`/providers/rules` 全部返回 `200` 后立即销毁。
+2. **快照与 5 秒死人开关（Dead-Man's Switch）**：每次变更前自动在 `${DEV_CACHE}/HiNetManager/snapshots/` 留存快照（最多 15 份，支持随时 `rollback`）；应用后执行 5 秒连通性自检（`/version` + `Meta` 网卡状态 + 公网探针），失败则自动回滚至上一可用快照（极端情况下自动降级关闭 TUN 与系统代理并刷新 DNS）。
+3. **日常二次开发/调试必须使用 `dev-sandbox`**：线上主实例（`19090` / `19091` / `Meta` Wintun）运行期间，**严禁直接对其执行 `stop` / `restart` / `reload` / `set-mode` 试错**！请使用完全隔离的双实例开发沙箱：
+   ```bash
+   # 启动隔离沙箱（独立 ${DEV_TMP}/HiNetManager/dev-sandbox/、端口 +10000 偏移、强制无 TUN、跳过 sysproxy）
+   node hinet/hinet-ctl.mjs dev-sandbox start --platform windows
+   # 沙箱控制台: http://127.0.0.1:29091/ | 沙箱 Zashboard: http://127.0.0.1:29090/ui/
+   # 沙箱代理口: Mixed 27890 / Office 27820 / 飞书专口 20820
+
+   # 查看状态 / 仅停止沙箱双进程（绝不影响线上主实例）
+   node hinet/hinet-ctl.mjs dev-sandbox status --platform windows
+   node hinet/hinet-ctl.mjs dev-sandbox stop --platform windows
+   ```
 
 ## 从源码编译
-
-### 环境要求
-
-- Go 1.20 及以上版本（推荐 Go 1.27+）
-- Node.js 18+、`make`、`git`
-
-### 编译命令
 
 ```bash
 # 编译 Linux amd64 版本 -> bin/HiNetManager
 make hinet-linux
 
-# 交叉编译 Windows amd64 版本 -> bin/HiNetManager.exe（进程名 HiNetManager.exe）
+# 交叉编译 Windows amd64 版本 -> bin/HiNetManager.exe
 make hinet-windows
+
+# 安装 Node 依赖（yaml）并运行单元测试
+npm install
+node --test hinet/tests/*.test.mjs
 ```
 
-### 基础命令验证
+## 服务控制常用命令
 
 ```bash
-./bin/HiNetManager -v
-./bin/HiNetManager -h
+# 经 hi-runtime 服务接口统一管控（Windows 本地 & WSL2 win-bridge 通用）
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start|stop|restart|status|reload|decide
+
+# 体检、规则更新、两级 Dry-Run、快照回滚、模式/场景切换、模拟器与隔离沙箱
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" doctor
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" update-rules
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" dry-run
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" snapshots
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" rollback [snapshot-id]
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" set-mode <tun|system_proxy|port_only>
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" set-profile <company_direct|cn_anti_gfw>
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" simulate --domain github.com
+node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" dev-sandbox <start|stop|status>
 ```
-
-## 外部规则与 3 层分流顺序
-
-所有 DNS、TUN、企业域名、进程规则与自定义特调均集中在 **`hinet/hinet-rules.yaml`**（不写死在代码中）：
-
-1. **不出互联网**：本机回环 → `192.168.0.0/16` 走 `🏠 本地局域网` → `10.0.0.0/8`、`172.16.0.0/12`、`office_processes`（`Feishu.exe`/`Lark.exe`/`HiChat.exe`）与 `office_domains` / `feishu_domains` 走 `🏢 办公内网`；`17820` 与 `10820` 专用端口经 `sub-rules` 走 `🏢 办公内网`；Windows TUN `route-exclude-address` 包含 `100.64.0.0/10`（CGNAT 专网段排除）。若检测到当前处于单网卡环境（无在线 `办公` 网卡），`gen-config.mjs` 自动优雅降级（跳过不存在的接口绑定与内网 DNS）。
-2. **自定义特调**：`custom.direct` → `🌐 互联网直连`、`custom.proxy` → `🚀 海外代理`、`custom.office` → `🏢 办公内网`。
-3. **上互联网**：`RULE-SET,cn-domain,🌐 互联网直连` + `RULE-SET,cn-ip,🌐 互联网直连,no-resolve`，其余流量 `MATCH` → `🚀 海外代理`（可在 WebUI 顶栏随时一键切换 `Rule` / `Global` / `Direct`）。
-
-## 服务控制与 WebUI 启动
-
-默认端口：WebUI/API `127.0.0.1:19090`、Mixed `17890`、Office 专用口 `17820`、飞书纯内网专口 `10820`。
-
-```bash
-# 1. 经 hi-runtime 服务接口统一管控（Windows 本地 & WSL2 win-bridge 通用）
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service start|stop|restart|status --name HiNetManager
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service reload HiNetManager --json
-node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/hi-tool.mjs" service decide HiNetManager --json
-
-# 2. 通过 hi-duo-net 统一入口（支持 doctor 全面体检与 update-rules 原子更新）
-node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start|stop|restart|status|reload|decide|doctor|update-rules [--direct]
-
-# 3. Windows 宿主机直接调用独立控制器 hinet/hinet-ctl.mjs
-node hinet/hinet-ctl.mjs start|stop|restart|status|reload|gen-config|doctor|update-rules --platform windows
-```
-
-- **WebUI 访问**：服务就绪后在 Windows 或 WSL2（`mirrored` 网络模式）浏览器打开 `http://127.0.0.1:19090/ui/` 即可进入管理界面。
 
 ## 重装与换机恢复
 
-从零安装、非源码资产（`wintun.dll` / WebUI / 规则集）拉齐、凭据与 `hi-runtime` 恢复、常见坑速查及安全卸载回滚，请参见完整指南：[docs/REINSTALL.md](docs/REINSTALL.md)。
+从零安装、非源码资产（`wintun.dll` / `sysproxy.exe` / WebUI / 4 个 `.mrs` 规则集）拉齐、凭据与 `hi-runtime` 恢复、常见坑速查及安全卸载回滚，请参见完整指南：[docs/REINSTALL.md](docs/REINSTALL.md)。
 
 ## 开源协议与致谢
 
 - 本项目遵循 **GNU General Public License v3.0 (GPL-3.0)** 开源协议，完整协议文本见 [LICENSE](LICENSE)。
 - 本项目基于 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) 派生构建，保留上游全部版权声明，特此向 `MetaCubeX` 团队及所有上游贡献者致谢。
-- 配套 WebUI 感谢 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) 提供的开源前端实现。
+- 配套 WebUI 与系统代理工具感谢 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) 与 [getlantern/sysproxy-cmd](https://github.com/getlantern/sysproxy-cmd)。

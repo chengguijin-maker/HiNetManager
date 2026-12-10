@@ -1,13 +1,28 @@
-# HiNetManager 外部规则、订阅与网络配置
-# 修改本文件后执行 `node hinet/hinet-ctl.mjs reload` 即可离线校验并热重载。
+# HiNetManager v2.0 外部规则、订阅与网络配置
+# 修改后可通过 Web 控制台 Dry-Run 并安全应用，或执行 `node hinet/hinet-ctl.mjs reload`。
 
-subscription:
-  enabled: true
-  cred_id: sublink-52oranges
-  field: secret
+# 接管模式: tun | system_proxy | port_only
+takeover_mode: tun
+
+# 场景预设: company_direct (默认直连, WebUI 可一键切代理) | cn_anti_gfw (自动测速 + GFW 规则代理)
+profile_mode: company_direct
+
+# 是否在代理链路拦截 UDP 443 (QUIC) 以强制回落 TCP TLS
+block_quic_on_proxy: false
 
 allow_lan: true
-overseas_default: direct
+
+# 订阅源列表 (凭据 ID 由 device-ctx 动态读取，严禁在此填写明文密钥)
+subscriptions:
+  - id: sub-main
+    name: 52oranges 主订阅
+    enabled: true
+    cred_id: sublink-52oranges
+    field: secret
+    interval: 3600
+
+# 单链接导入 (支持 vless:// / vmess:// / trojan:// / ss:// / hysteria2:// 等，由内核原生 ConvertsV2Ray 解析)
+share_links: []
 
 dns:
   enhanced_mode: redir-host
@@ -28,6 +43,8 @@ sniffer:
     - "Mijia Cloud"
     - "+.hisense.com"
     - "+.hisense.ad"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
 
 tun:
   enable: true
@@ -45,7 +62,13 @@ tun:
     - "10.0.0.0/8"
     - "172.16.0.0/12"
     - "100.64.0.0/10"
+    - "224.0.0.0/4"
+    - "255.255.255.255/32"
 
+# P3 直连进程白名单 (强制走 🌐 互联网直连)
+bypass_processes: []
+
+# P3 办公内网进程 (强制走 🏢 办公内网)
 office_processes:
   - Feishu.exe
   - Lark.exe
@@ -76,14 +99,17 @@ feishu_domains:
   - bytegoofy.com
   - ibytedapm.com
 
-# 唯一自定义特调区（支持域名如 example.com 或网段如 198.51.100.0/24）
+# P4 自定义特调区 (支持域名如 example.com 或网段如 198.51.100.0/24)
 custom:
   direct: []
   proxy: []
   office: []
 
-# 额外办公专用监听端口（direct_only: true 强制走办公内网直连，不受 WebUI 切组影响）
-extra_office_listeners:
+# P2 入口应用专道 (支持按本地端口锁定专用出口，不受 WebUI 切组影响)
+app_listeners:
   - name: office-feishu-10820
     port: 10820
-    direct_only: true
+    protocol: mixed
+    target: "🏢 办公内网"
+    lock_target: true
+    remark: 飞书 / lark-cli 纯办公内网专道

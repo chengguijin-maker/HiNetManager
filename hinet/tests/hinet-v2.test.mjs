@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import YAML from 'yaml';
+import {
+  applyPortOffset,
+  generateConfig,
+  loadRulesFile,
+  parseGenArgs,
+  simulateTraffic
+} from '../gen-config.mjs';
+import { createSnapshot, getRuntimePaths, listSnapshots, restoreSnapshotFiles } from '../hinet-ctl.mjs';
+import { startHubServer } from '../hub-server.mjs';
+import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+test('loadRulesFile backward compatibility with v1.x fields', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-test-'));
+  const oldRulesPath = path.join(tmpDir, 'old-rules.yaml');
+  fs.writeFileSync(oldRulesPath, `
+overseas_default: direct
+subscription:
+  enabled: true
+  cred_id: sublink-52oranges
+  field: secret
+extra_office_listeners:
+  - name: office-feishu-10820
+    port: 10820
+    direct_only: true
+office_domains:
+  - hisense.com
+feishu_domains:
+  - feishu.cn
+`, 'utf8');
+
+  try {
+    const cfg = loadRulesFile(oldRulesPath);
+    assert.equal(cfg.profile_mode, 'company_direct');
+    assert.equal(cfg.takeover_mode, 'tun');
+    assert.equal(cfg.subscriptions.length, 1);
+    assert.equal(cfg.subscriptions[0].cred_id, 'sublink-52oranges');
+    assert.equal(cfg.app_listeners.length, 1);
+    assert.equal(cfg.app_listeners[0].port, 10820);
+    assert.equal(cfg.app_listeners[0].target, '🏢 办公内网');
+    assert.ok(cfg.tun.route_exclude_address.includes('100.64.0.0/10'));
+    assert.ok(cfg.tun.route_exclude_address.includes('224.0.0.0/4'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('generateConfig produces valid YAML with NCSI, 4 rule-providers, and app_listeners', async () => {
+  const opts = parseGenArgs([
+    '--no-sub',
+    '--skip-adapter-probe',
+    '--platform', 'windows',
+    '--ui-dir', './ui',
+    '--rules-dir', './rules'
+  ]);
+  const { yamlText, summary } = await generateConfig(opts);
+  const parsed = YAML.parse(yamlText);
+
+  assert.equal(summary.ok, true);
+  assert.equal(parsed['unified-delay'], true);
+  assert.equal(parsed['tcp-concurrent'], true);
+  assert.equal(parsed['global-client-fingerprint'], undefined);
+  assert.equal(parsed.dns['enhanced-mode'], 'redir-host');
+  assert.ok(parsed.sniffer['skip-domain'].includes('+.msftconnecttest.com'));
+  assert.ok(parsed.dns['nameserver-policy']['+.msftncsi.com']);
+  assert.equal(Object.keys(parsed['rule-providers']).length, 4);
+  assert.ok(parsed['rule-providers'].gfw);
+  assert.ok(parsed['rule-providers']['private-domain']);
+  assert.ok(parsed.listeners.some((l) => l.port === 10820 && l.rule === 'app-office-feishu-10820'));
+});
+
+test('simulateTraffic evaluates P1 through P6 priorities accurately', () => {
+  const rulesCfg = loadRulesFile(path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml'));
+  rulesCfg.profile_mode = 'cn_anti_gfw';
+  rulesCfg.block_quic_on_proxy = true;
+  rulesCfg.bypass_processes = ['Code.exe'];
+  rulesCfg.custom.proxy = ['example-proxy.com'];
+  const facts = { officeIf: '办公', publicIf: 'NET', officeDns: ['172.16.41.200'] };
+
+  // P1: TUN exclude
+  const p1 = simulateTraffic(rulesCfg, facts, { target: '100.64.1.5' });
+  assert.equal(p1.layer, 'P1');
+
+  // P2: 10820 app listener
+  const p2 = simulateTraffic(rulesCfg, facts, { target: 'www.google.com', inPort: 10820 });
+  assert.equal(p2.layer, 'P2');
+  assert.equal(p2.outboundGroup, '🏢 办公内网');
+
+  // P3: bypass_processes vs office_processes
+  const p3Bypass = simulateTraffic(rulesCfg, facts, { target: 'www.google.com', process: 'Code.exe' });
+  assert.equal(p3Bypass.layer, 'P3');
+  assert.equal(p3Bypass.outboundGroup, '🌐 互联网直连');
+
+  const p3Office = simulateTraffic(rulesCfg, facts, { target: 'www.baidu.com', process: 'Feishu.exe' });
+  assert.equal(p3Office.layer, 'P3');
+  assert.equal(p3Office.outboundGroup, '🏢 办公内网');
+
+  // P4: NCSI & custom
+  const p4Ncsi = simulateTraffic(rulesCfg, facts, { target: 'www.msftconnecttest.com' });
+  assert.equal(p4Ncsi.layer, 'P4');
+  assert.equal(p4Ncsi.sniffSkipped, true);
+
+  const p4Custom = simulateTraffic(rulesCfg, facts, { target: 'api.example-proxy.com' });
+  assert.equal(p4Custom.layer, 'P4');
+  assert.equal(p4Custom.outboundGroup, '🚀 海外代理');
+
+  // P5: QUIC block, office domain, cn-domain, gfw
+  const p5Quic = simulateTraffic(rulesCfg, facts, { target: 'youtube.com', protocol: 'udp', dstPort: 443 });
+  assert.equal(p5Quic.layer, 'P5');
+  assert.equal(p5Quic.outboundGroup, 'REJECT');
+
+  const p5Office = simulateTraffic(rulesCfg, facts, { target: 'tvjira.hisense.com' });
+  assert.equal(p5Office.layer, 'P5');
+  assert.equal(p5Office.outboundGroup, '🏢 办公内网');
+
+  const p5Cn = simulateTraffic(rulesCfg, facts, { target: 'www.baidu.com' });
+  assert.equal(p5Cn.layer, 'P5');
+  assert.equal(p5Cn.outboundGroup, '🌐 互联网直连');
+
+  const p5Gfw = simulateTraffic(rulesCfg, facts, { target: 'www.google.com' });
+  assert.equal(p5Gfw.layer, 'P5');
+  assert.equal(p5Gfw.outboundGroup, '🚀 海外代理');
+  assert.ok(p5Gfw.dnsUpstream.includes('#⚡ 自动测速'));
+});
+
+test('hub-server enforces local-only writes and never leaks subscription URLs', async () => {
+  const handle = await startHubServer({ port: 0, ctlAddr: '127.0.0.1:19090' });
+  const port = handle.server.address().port;
+  try {
+    const cfgRes = await fetch(`http://127.0.0.1:${port}/api/config`);
+    assert.equal(cfgRes.status, 200);
+    const cfgJson = await cfgRes.json();
+    assert.equal(cfgJson.ok, true);
+    assert.equal(cfgJson.config.subscriptions[0].url, undefined);
+
+    const badOriginRes = await fetch(`http://127.0.0.1:${port}/api/simulate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://evil.example.com'
+      },
+      body: JSON.stringify({ target: 'www.baidu.com' })
+    });
+    assert.equal(badOriginRes.status, 403);
+  } finally {
+    await handle.close();
+  }
+});
+
+test('sysproxy splitHostPort parses host/port and bypass list includes local ranges', () => {
+  assert.deepEqual(splitHostPort('127.0.0.1:17890'), { host: '127.0.0.1', port: '17890' });
+  assert.deepEqual(splitHostPort('192.168.1.2:8080'), { host: '192.168.1.2', port: '8080' });
+  assert.deepEqual(splitHostPort(''), { host: '127.0.0.1', port: '17890' });
+  assert.ok(DEFAULT_BYPASS_LIST.includes('*.hisense.com'));
+  assert.ok(DEFAULT_BYPASS_LIST.includes('<local>'));
+});
+
+test('createSnapshot and restoreSnapshotFiles restore hinet-rules.yaml and clean share-links.txt', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-snap-'));
+  try {
+    const rt = {
+      snapshotsDir: path.join(tmpDir, 'snapshots'),
+      providersDir: path.join(tmpDir, 'providers'),
+      configFile: path.join(tmpDir, 'runtime-config.yaml')
+    };
+    fs.mkdirSync(rt.providersDir, { recursive: true });
+    const rulesFile = path.join(tmpDir, 'hinet-rules.yaml');
+    const origRules = 'takeover_mode: tun\nshare_links: []\n';
+    fs.writeFileSync(rulesFile, origRules, 'utf8');
+    fs.writeFileSync(rt.configFile, 'mixed-port: 17890\n', 'utf8');
+
+    // 保存变更前快照（无 share-links.txt）
+    const snap = createSnapshot(rt, rulesFile, 'test-apply', origRules);
+
+    // 模拟修改了 rulesFile 并生成了 share-links.txt
+    fs.writeFileSync(rulesFile, 'takeover_mode: tun\nshare_links:\n  - ss://mock\n', 'utf8');
+    const shareFile = path.join(rt.providersDir, 'share-links.txt');
+    fs.writeFileSync(shareFile, 'ss://mock\n', 'utf8');
+
+    // 回滚快照
+    restoreSnapshotFiles(rt, snap.id, rulesFile);
+    assert.equal(fs.readFileSync(rulesFile, 'utf8'), origRules);
+    assert.equal(fs.existsSync(shareFile), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('dev-sandbox portOffset (+10000) and forceDisableTun guardrail in generateConfig', async () => {
+  assert.equal(applyPortOffset(17890, 10000), 27890);
+  assert.equal(applyPortOffset('127.0.0.1:19090', 10000), '127.0.0.1:29090');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-sbx-cfg-'));
+  try {
+    const rulesFile = path.join(tmpDir, 'rules.yaml');
+    fs.writeFileSync(rulesFile, `
+takeover_mode: tun
+profile_mode: company_direct
+app_listeners:
+  - name: gemini-cli
+    port: 10820
+    protocol: mixed
+    target: "🚀 海外代理"
+dns:
+  listen: 127.0.0.1:15353
+`, 'utf8');
+
+    const opts = parseGenArgs([
+      '--platform', 'wsl',
+      '--rules', rulesFile,
+      '--port-offset', '10000',
+      '--force-disable-tun',
+      '--skip-adapter-probe',
+      '--no-sub'
+    ]);
+    opts.providersDir = path.join(tmpDir, 'providers');
+    const { cfg, summary } = await generateConfig(opts);
+
+    assert.equal(cfg['external-controller'], '127.0.0.1:29090');
+    assert.equal(cfg['mixed-port'], 27890);
+    assert.equal(cfg.listeners.find((l) => l.name === 'office-mixed')?.port, 27820);
+    assert.equal(cfg.listeners.find((l) => l.name === 'gemini-cli')?.port, 20820);
+    assert.equal(cfg.dns.listen, '127.0.0.1:25353');
+    assert.equal(cfg.tun.enable, false);
+    assert.equal(summary.tunEnabled, false);
+    assert.equal(summary.controller, '127.0.0.1:29090');
+    assert.equal(summary.mixedPort, 27890);
+    assert.equal(summary.officePort, 27820);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('getRuntimePaths(sandboxDir) isolates all mutable paths and snapshots from live paths', () => {
+  const liveRt = getRuntimePaths();
+  const sbxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-sbx-rt-'));
+  try {
+    const sbxRt = getRuntimePaths(sbxDir);
+    assert.equal(sbxRt.isSandbox, true);
+    assert.equal(liveRt.isSandbox, false);
+    assert.notEqual(sbxRt.pidFile, liveRt.pidFile);
+    assert.notEqual(sbxRt.hubPidFile, liveRt.hubPidFile);
+    assert.notEqual(sbxRt.snapshotsDir, liveRt.snapshotsDir);
+    assert.notEqual(sbxRt.providersDir, liveRt.providersDir);
+    assert.notEqual(sbxRt.rulesFile, liveRt.rulesFile);
+    assert.equal(sbxRt.uiDir, liveRt.uiDir);
+
+    fs.mkdirSync(sbxRt.providersDir, { recursive: true });
+    fs.writeFileSync(sbxRt.rulesFile, 'takeover_mode: port_only\n', 'utf8');
+    fs.writeFileSync(sbxRt.configFile, 'mixed-port: 27890\n', 'utf8');
+
+    const snap = createSnapshot(sbxRt, sbxRt.rulesFile, 'sandbox-test');
+    const snaps = listSnapshots(sbxRt);
+    assert.equal(snaps.length, 1);
+    assert.equal(snaps[0].id, snap.id);
+
+    fs.writeFileSync(sbxRt.rulesFile, 'takeover_mode: tun\n', 'utf8');
+    restoreSnapshotFiles(sbxRt, snap.id, sbxRt.rulesFile);
+    assert.equal(fs.readFileSync(sbxRt.rulesFile, 'utf8'), 'takeover_mode: port_only\n');
+  } finally {
+    fs.rmSync(sbxDir, { recursive: true, force: true });
+  }
+});

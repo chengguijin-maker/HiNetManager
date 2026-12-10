@@ -35,11 +35,15 @@
 git clone -b hinet-v1 https://github.com/chengguijin-maker/HiNetManager.git "${DEV_ROOT}/workspace/HiNetManager"
 cd "${DEV_ROOT}/workspace/HiNetManager"
 
+# 安装 Node 依赖（standard yaml 库）
+npm install
+
 # 编译 Linux amd64 (bin/HiNetManager) 与 Windows amd64 (bin/HiNetManager.exe)
 make hinet-linux && make hinet-windows
 
-# 校验版本输出
+# 校验版本输出与单测
 ./bin/HiNetManager -v
+node --test hinet/tests/*.test.mjs
 ```
 
 ## 3. 拉齐非源码资产
@@ -50,10 +54,12 @@ make hinet-linux && make hinet-windows
    - 下载官方 `wintun-0.14.1.zip`，提取 `wintun/bin/amd64/wintun.dll` 分别放入：
      - `${APPS_ROOT}/HiNetManager/bin/wintun.dll`
      - `${DEV_CACHE}/HiNetManager/wintun.dll`
-2. **Zashboard WebUI**：
+2. **Windows 系统代理工具（`bin/sysproxy.exe`）**：
+   - 将开源 `getlantern/sysproxy-cmd`（x64 Windows 发行版）放入 `${DEV_ROOT}/workspace/HiNetManager/bin/sysproxy.exe`（由 `deploy-win.mjs` 自动同步至 `${APPS_ROOT}/HiNetManager/bin/sysproxy.exe`），供 `system_proxy` 模式与回滚清理使用。
+3. **Zashboard WebUI**：
    - 下载 `Zephyruso/zashboard` 发布包 `dist.zip`，解压至 `${DEV_CACHE}/HiNetManager/ui/`（确保 `index.html` 与 `assets/` 直接位于该目录下）。
-3. **规则与 GeoIP 文件（4 件套）**：
-   - 执行原子更新命令自动拉齐 `cn-domain.mrs`、`cn-ip.mrs`、`geoip.metadb`、`geoip.dat` 至 `${DEV_CACHE}/HiNetManager/rules/`：
+4. **规则与 GeoIP 文件（4 个 `.mrs` + GeoIP）**：
+   - 执行原子更新命令自动拉齐 `gfw.mrs`、`cn-domain.mrs`、`cn-ip.mrs`、`private-domain.mrs` 及 `geoip.metadb`、`geoip.dat` 至 `${DEV_CACHE}/HiNetManager/rules/`：
      ```bash
      node hinet/hinet-ctl.mjs update-rules --platform windows
      ```
@@ -89,17 +95,19 @@ make hinet-linux && make hinet-windows
 
 ## 6. 启动与端到端验收
 
-1. **启动服务**：
+1. **两级离线 Dry-Run + 启动服务**：
    ```bash
+   node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" dry-run
    node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" start
    ```
 2. **全面体检**（确认 `ok: true` 且 `issues` 与 `legacyTasks.residual` 均为空）：
    ```bash
    node "${AGENTS_ROOT}/skills/hi-duo-net/scripts/hinet-service.mjs" doctor
    ```
-3. **WebUI 与连通性验证**：
-   - 浏览器打开 `http://127.0.0.1:19090/ui/`，确认面板加载正常；
-   - 分别在 Windows 与 WSL2 验证公网裸连（如 `baidu.com` / `google.com`）与 `127.0.0.1:10820`（飞书/信鸿办公专口）及 `127.0.0.1:17890`（主混合代理口）可用性。
+3. **双 WebUI 与连通性验证**：
+   - 浏览器打开 `http://127.0.0.1:19091/`（HiNet 全局中心控制台）与 `http://127.0.0.1:19090/ui/`（Zashboard 实时面板），确认面板加载正常；
+   - 分别在 Windows 与 WSL2 验证公网裸连（如 `baidu.com` / `google.com`）与 `127.0.0.1:10820`（飞书/信鸿办公专口）及 `127.0.0.1:17890`（主混合代理口）可用性；
+   - **后续二次开发**：如需修改规则或调试 Hub，务必使用 `node hinet/hinet-ctl.mjs dev-sandbox start --platform windows`（独立 `29090`/`29091` 端口 + 强制无 TUN），禁止直接对线上主实例试错。
 
 ## 7. 常见重装坑速查与安全卸载
 

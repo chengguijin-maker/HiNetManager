@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HiNet 全局中心控制台</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">HiNetManager</span>
+      <span class="badge" id="statusBadge">检测中...</span>
+      <span class="meta" id="metaSummary">-</span>
+    </div>
+    <div class="controls">
+      <label>接管模式
+        <select id="takeoverMode">
+          <option value="tun">TUN 全局</option>
+          <option value="system_proxy">系统代理 (sysproxy)</option>
+          <option value="port_only">仅端口监听</option>
+        </select>
+      </label>
+      <label>分流场景
+        <select id="profileMode">
+          <option value="company_direct">公司办公直连 (company_direct)</option>
+          <option value="cn_anti_gfw">抗污染海外代理 (cn_anti_gfw)</option>
+        </select>
+      </label>
+      <button id="btnDryRun" class="btn secondary">两级 Dry-Run 校验</button>
+      <button id="btnApply" class="btn primary">安全应用并热重载</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="routing">全局分流与专道</button>
+    <button class="tab" data-tab="subs">订阅与单链接</button>
+    <button class="tab" data-tab="simulator">规则与 DNS 模拟器</button>
+    <button class="tab" data-tab="snapshots">快照与体检</button>
+    <button class="tab" data-tab="zashboard">实时面板 (Zashboard)</button>
+  </nav>
+
+  <main class="container">
+    <section id="tab-routing" class="panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h3>基础开关</h3>
+          <label class="row"><input type="checkbox" id="chkAllowLan" /> 允许局域网共享 (allow-lan: true)</label>
+          <label class="row"><input type="checkbox" id="chkBlockQuic" /> 代理侧拦截 UDP 443 (QUIC 回落 TCP)</label>
+        </div>
+        <div class="card">
+          <h3>P2 入口应用专道 (app_listeners)</h3>
+          <div id="appListenersList" class="list"></div>
+          <div class="inline-form">
+            <input id="newListenerName" placeholder="名称 (如 office-10820)" />
+            <input id="newListenerPort" type="number" placeholder="端口" />
+            <input id="newListenerTarget" placeholder="目标出口 (🏢 办公内网)" value="🏢 办公内网" />
+            <button id="btnAddListener" class="btn small">添加专道</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>P3 直连进程白名单 (每行一个)</h3>
+          <textarea id="txtBypassProcs" rows="6" placeholder="例如: Code.exe"></textarea>
+        </div>
+        <div class="card">
+          <h3>P3 办公内网进程 (每行一个)</h3>
+          <textarea id="txtOfficeProcs" rows="6"></textarea>
+        </div>
+        <div class="card">
+          <h3>P4 自定义特调 (每行一个域名或 CIDR)</h3>
+          <label>直连 (direct)</label>
+          <textarea id="txtCustomDirect" rows="2"></textarea>
+          <label>代理 (proxy)</label>
+          <textarea id="txtCustomProxy" rows="2"></textarea>
+          <label>办公 (office)</label>
+          <textarea id="txtCustomOffice" rows="2"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-subs" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>订阅源 (凭据已脱敏，绝不回传明文 URL)</h3>
+            <button id="btnRefreshProviders" class="btn small">刷新节点</button>
+          </div>
+          <div id="subsList" class="list"></div>
+        </div>
+        <div class="card">
+          <h3>单链接导入 (ConvertsV2Ray, 每行一条 URI)</h3>
+          <textarea id="txtShareLinks" rows="10" placeholder="vless://...&#10;hy2://...&#10;ss://..."></textarea>
+          <p class="hint">修改后请点击顶部「两级 Dry-Run 校验」与「安全应用并热重载」。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-simulator" class="panel">
+      <div class="card">
+        <h3>P1–P6 规则与 DNS 模拟器</h3>
+        <div class="inline-form">
+          <input id="simTarget" placeholder="域名或 IP (如 www.google.com / tvjira.hisense.com / 10.11.92.1)" value="www.google.com" />
+          <input id="simProcess" placeholder="进程名可选 (如 Feishu.exe)" />
+          <input id="simInPort" type="number" placeholder="入站端口可选 (如 10820)" />
+          <button id="btnSimulate" class="btn primary">执行模拟</button>
+        </div>
+        <pre id="simResult" class="codebox">点击「执行模拟」查看命中层级、规则、出口组、实际网卡与 DNS 上游...</pre>
+      </div>
+    </section>
+
+    <section id="tab-snapshots" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3>系统全面体检 (doctor)</h3>
+            <div>
+              <button id="btnUpdateRules" class="btn small">更新 4 个规则集 & GeoIP</button>
+              <button id="btnRefreshDoctor" class="btn small secondary">重新体检</button>
+            </div>
+          </div>
+          <pre id="doctorBox" class="codebox">加载中...</pre>
+        </div>
+        <div class="card">
+          <h3>配置快照与回滚 (最多保留 15 份)</h3>
+          <div id="snapshotsList" class="list"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-zashboard" class="panel">
+      <iframe class="zashboard-frame" src="http://127.0.0.1:19090/ui/" title="Zashboard 实时面板"></iframe>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

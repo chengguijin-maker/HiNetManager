@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * HiNetManager Windows 部署脚本 (GPL-3.0)
+ * HiNetManager Windows 部署脚本 v2.0 (GPL-3.0)
  *
- * 将 Windows 可执行文件、wintun.dll 与纯 Node 服务脚本部署到 D:\Apps\HiNetManager，
- * 并将 WebUI 静态资源、wintun.dll、规则集与订阅缓存同步到 C:\dev\cache\HiNetManager。
+ * 同步 bin/HiNetManager.exe、bin/sysproxy.exe、wintun.dll、hinet/、hub-ui/、
+ * package.json、node_modules/、WebUI 静态资源与 4 个 .mrs 规则集及 GeoIP。
  */
 
 import crypto from 'node:crypto';
@@ -70,16 +70,32 @@ function main() {
   const exeDst = path.join(opts.target, 'bin', 'HiNetManager.exe');
   copyFileEnsure(exeSrc, exeDst);
 
+  const sysproxySrc = path.join(REPO_ROOT, 'bin', 'sysproxy.exe');
+  const sysproxyDst = path.join(opts.target, 'bin', 'sysproxy.exe');
+  copyFileEnsure(sysproxySrc, sysproxyDst);
+
   const wintunSrc = opts.wintunSrc || path.join(opts.appsBase, 'v2rayN', 'bin', 'wintun.dll');
   const wintunBinDst = path.join(opts.target, 'bin', 'wintun.dll');
   const wintunCacheDst = path.join(opts.winCache, 'wintun.dll');
   copyFileEnsure(wintunSrc, wintunBinDst);
   copyFileEnsure(wintunSrc, wintunCacheDst);
 
-  const hinetFiles = ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml'];
+  copyFileEnsure(path.join(REPO_ROOT, 'package.json'), path.join(opts.target, 'package.json'));
+  const nodeModulesSrc = path.join(REPO_ROOT, 'node_modules');
+  const nodeModulesDst = path.join(opts.target, 'node_modules');
+  if (!fs.existsSync(nodeModulesSrc)) {
+    throw new Error(`未找到 node_modules，请先在仓库执行 npm install: ${nodeModulesSrc}`);
+  }
+  fs.cpSync(nodeModulesSrc, nodeModulesDst, { recursive: true, force: true });
+
+  const hinetFiles = ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml', 'sysproxy.mjs', 'hub-server.mjs'];
   for (const name of hinetFiles) {
     copyFileEnsure(path.join(__dirname, name), path.join(opts.target, 'hinet', name));
   }
+
+  const hubUiSrc = path.join(__dirname, 'hub-ui');
+  const hubUiDst = path.join(opts.target, 'hinet', 'hub-ui');
+  fs.cpSync(hubUiSrc, hubUiDst, { recursive: true, force: true });
 
   const uiSrc = path.join(opts.srcCache, 'ui');
   const uiDst = path.join(opts.winCache, 'ui');
@@ -90,11 +106,13 @@ function main() {
   fs.cpSync(uiSrc, uiDst, { recursive: true, force: true });
 
   const deployedRules = [];
-  for (const ruleName of ['cn-ip.mrs', 'cn-domain.mrs']) {
+  for (const ruleName of ['gfw.mrs', 'cn-ip.mrs', 'cn-domain.mrs', 'private-domain.mrs']) {
     const src = path.join(opts.srcCache, 'rules', ruleName);
     const dst = path.join(opts.winCache, 'rules', ruleName);
-    copyFileEnsure(src, dst);
-    deployedRules.push(dst);
+    if (fs.existsSync(src)) {
+      copyFileEnsure(src, dst);
+      deployedRules.push(dst);
+    }
   }
 
   const subCacheSrc = path.join(opts.srcCache, 'sub-cache.yaml');
@@ -119,9 +137,13 @@ function main() {
     winCache: opts.winCache,
     deployedFiles: [
       exeDst,
+      sysproxyDst,
       wintunBinDst,
       wintunCacheDst,
+      path.join(opts.target, 'package.json'),
+      nodeModulesDst,
       ...hinetFiles.map((n) => path.join(opts.target, 'hinet', n)),
+      hubUiDst,
       uiDst,
       ...deployedRules,
       ...deployedGeo,
