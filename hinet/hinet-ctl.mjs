@@ -716,19 +716,119 @@ async function cmdGenConfig(passThrough, explicitBin) {
   return { ...summary, configTest: 'passed', binPath };
 }
 
+export function decideKernelStartAction({ apiOk = false, winPid = null, pidFileState = null, platform = process.platform } = {}) {
+  const realPid = platform === 'win32'
+    ? (winPid || (pidFileState?.alive ? pidFileState.pid : null))
+    : (pidFileState?.alive ? pidFileState.pid : null);
+  if (apiOk && realPid) {
+    return { mode: 'adopt', realPid, stalePid: null };
+  }
+  if (!apiOk && platform === 'win32' && winPid) {
+    return { mode: 'cleanup_stale', realPid: null, stalePid: winPid };
+  }
+  return { mode: 'fresh_start', realPid: null, stalePid: null };
+}
+
+export function getDesktopSpawnOptions(minimized = false) {
+  return {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: Boolean(minimized)
+  };
+}
+
 async function cmdStart(foreground, noHub, explicitBin, passThrough) {
   const rt = getRuntimePaths();
-  const existing = readPidState(rt);
-  if (existing?.alive) {
-    throw new Error(`HiNetManager 已在运行中 (pid=${existing.pid})，请先 stop 或使用 restart/reload`);
-  }
-  if (existing && !existing.alive && fs.existsSync(rt.pidFile)) {
-    fs.rmSync(rt.pidFile, { force: true });
-  }
-
   const genOpts = parseGenArgs(passThrough);
   const targetConfig = genOpts.out || rt.configFile;
   const binPath = resolveBinaryPath(explicitBin);
+  const existing = readPidState(rt);
+
+  let apiOk = false;
+  try {
+    const verRes = await probeApi(genOpts.portCtl, genOpts.secret, '/version');
+    apiOk = verRes.ok;
+  } catch {
+    apiOk = false;
+  }
+  const winPid = process.platform === 'win32' ? findWinHiNetPid() : null;
+  const decision = decideKernelStartAction({ apiOk, winPid, pidFileState: existing });
+
+  fs.mkdirSync(rt.tmpDir, { recursive: true });
+  fs.mkdirSync(rt.logDir, { recursive: true });
+  fs.mkdirSync(rt.workDir, { recursive: true });
+
+  if (decision.mode === 'adopt') {
+    const meta = {
+      binPath,
+      configPath: targetConfig,
+      controller: genOpts.portCtl,
+      mixedPort: genOpts.portMixed,
+      officePort: genOpts.portOffice,
+      uiDir: genOpts.uiDir,
+      secretSet: Boolean(genOpts.secret),
+      platform: genOpts.platform,
+      adopted: true
+    };
+    fs.writeFileSync(rt.pidFile, `${decision.realPid}\n`, 'utf8');
+    fs.writeFileSync(rt.metaFile, JSON.stringify(meta, null, 2), 'utf8');
+
+    const reloadRes = await safeApplyAndReload(genOpts, explicitBin, 'adopt-reload', { rt });
+
+    if (foreground) {
+      let hubHandle = null;
+      if (!noHub) {
+        try {
+          const { startHubServer } = await import('./hub-server.mjs');
+          hubHandle = await startHubServer({
+            port: DEFAULT_HUB_PORT,
+            ctlAddr: genOpts.portCtl,
+            secret: genOpts.secret,
+            rulesFile: genOpts.rulesFile
+          });
+        } catch (err) {
+          console.error(`[warn] 伴生启动 Hub 失败: ${err?.message || err}`);
+        }
+      }
+
+      let exiting = false;
+      const gracefulDetach = async () => {
+        if (exiting) return;
+        exiting = true;
+        if (hubHandle) {
+          try { await hubHandle.close(); } catch { /* ignore */ }
+        }
+        process.exit(0);
+      };
+      process.on('SIGINT', gracefulDetach);
+      process.on('SIGTERM', gracefulDetach);
+
+      while (!exiting && isPidAlive(decision.realPid)) {
+        await sleep(2000);
+      }
+      await gracefulDetach();
+      return;
+    }
+
+    return {
+      ok: true,
+      action: 'start:adopt',
+      adopted: true,
+      pid: decision.realPid,
+      reload: reloadRes,
+      webuiUrl: `http://${genOpts.portCtl}/ui/`,
+      hubUrl: `http://127.0.0.1:${DEFAULT_HUB_PORT}/`
+    };
+  }
+
+  if (decision.mode === 'cleanup_stale' && decision.stalePid) {
+    killWinProcessTree(decision.stalePid, resolveGsudoPath());
+    await sleep(800);
+  }
+  if (fs.existsSync(rt.pidFile)) {
+    fs.rmSync(rt.pidFile, { force: true });
+  }
+
   const safeEnv = buildSafeEnv(genOpts, [targetConfig, rt.workDir]);
 
   fs.mkdirSync(rt.tmpDir, { recursive: true });
@@ -1481,11 +1581,7 @@ export async function cmdDesktop(passThrough = []) {
   fs.mkdirSync(rt.tmpDir, { recursive: true });
   const existing = readSinglePidFile(desktopPidFile);
   const args = ['--hub-url', effectiveHubUrl, ...(minimized ? ['--minimized'] : [])];
-  const child = spawn(desktopExe, args, {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true
-  });
+  const child = spawn(desktopExe, args, getDesktopSpawnOptions(minimized));
   child.unref();
 
   if (!existing?.alive) {

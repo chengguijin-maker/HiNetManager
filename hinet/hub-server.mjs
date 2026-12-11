@@ -175,6 +175,41 @@ function mergeEditableRules(existingRaw, patch) {
   return next;
 }
 
+export function createDoctorCache(loader, ttlMs = 15000) {
+  let cachedValue = null;
+  let cachedAt = 0;
+  let inFlight = null;
+
+  async function get(fresh = false) {
+    const now = Date.now();
+    if (!fresh && cachedValue !== null && (now - cachedAt) < ttlMs) {
+      return cachedValue;
+    }
+    if (!fresh && inFlight) {
+      return inFlight;
+    }
+    const p = Promise.resolve()
+      .then(() => loader())
+      .then((val) => {
+        cachedValue = val;
+        cachedAt = Date.now();
+        return val;
+      })
+      .finally(() => {
+        if (inFlight === p) inFlight = null;
+      });
+    inFlight = p;
+    return p;
+  }
+
+  function invalidate() {
+    cachedValue = null;
+    cachedAt = 0;
+  }
+
+  return { get, invalidate };
+}
+
 export async function startHubServer({
   port = 19091,
   ctlAddr = '127.0.0.1:19090',
@@ -205,6 +240,11 @@ export async function startHubServer({
     return opts;
   }
 
+  const doctorCache = createDoctorCache(
+    () => cmdDoctor(null, ['--rules', rulesFile], rt, { portOffset: effectivePortOffset, skipSysProxy: effectiveSkipSysProxy }),
+    15000
+  );
+
   const server = http.createServer(async (req, res) => {
     try {
       const u = new URL(req.url || '/', `http://127.0.0.1:${port}`);
@@ -215,9 +255,10 @@ export async function startHubServer({
       }
 
       if (pathname === '/api/overview' && req.method === 'GET') {
+        const fresh = u.searchParams.get('fresh') === '1';
         const [status, doctor, kernelConfigs, kernelProxies, rawProviders, rawRuleProviders] = await Promise.all([
           cmdStatus([], ctlAddr, rt, port),
-          cmdDoctor(null, ['--rules', rulesFile], rt, { portOffset: effectivePortOffset, skipSysProxy: effectiveSkipSysProxy }),
+          doctorCache.get(fresh),
           fetchKernelJson(ctlAddr, secret, '/configs'),
           fetchKernelJson(ctlAddr, secret, '/proxies'),
           fetchKernelJson(ctlAddr, secret, '/providers/proxies'),
@@ -287,6 +328,7 @@ export async function startHubServer({
             forceDisableTun: effectiveForceDisableTun,
             portOffset: effectivePortOffset
           });
+          doctorCache.invalidate();
           return sendJson(res, 200, applied);
         } catch (err) {
           fs.writeFileSync(rulesFile, existingText, 'utf8');
@@ -309,6 +351,7 @@ export async function startHubServer({
             forceDisableTun: effectiveForceDisableTun,
             portOffset: effectivePortOffset
           });
+          doctorCache.invalidate();
           return sendJson(res, 200, applied);
         } catch (err) {
           fs.writeFileSync(rulesFile, existingText, 'utf8');
@@ -320,6 +363,7 @@ export async function startHubServer({
         const body = await readJsonBody(req);
         if (body.type === 'rules') {
           const out = await cmdUpdateRules(null, ['--rules', rulesFile]);
+          doctorCache.invalidate();
           return sendJson(res, out.ok ? 200 : 500, out);
         }
         const id = String(body.id || 'sub-main');
@@ -328,6 +372,7 @@ export async function startHubServer({
           headers: secret ? { Authorization: `Bearer ${secret}` } : {},
           signal: AbortSignal.timeout(15000)
         });
+        doctorCache.invalidate();
         return sendJson(res, r.ok ? 200 : r.status, { ok: r.ok, id, status: r.status });
       }
 
@@ -360,6 +405,7 @@ export async function startHubServer({
           forceDisableTun: effectiveForceDisableTun,
           portOffset: effectivePortOffset
         });
+        doctorCache.invalidate();
         return sendJson(res, 200, resReload);
       }
 

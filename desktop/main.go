@@ -399,6 +399,15 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 			if urlToOpen == hubUrl {
 				activeWorker = cmd
 			}
+			go func() {
+				for i := 0; i < 20; i++ {
+					time.Sleep(100 * time.Millisecond)
+					if hwnd := findWindowByTitle("", windowTitle); hwnd != 0 {
+						focusWindow(hwnd)
+						break
+					}
+				}
+			}()
 			go func(c *exec.Cmd) {
 				_ = c.Wait()
 				childMu.Lock()

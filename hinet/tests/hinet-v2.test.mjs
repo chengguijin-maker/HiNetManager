@@ -12,8 +12,16 @@ import {
   parseGenArgs,
   simulateTraffic
 } from '../gen-config.mjs';
-import { cmdDesktop, createSnapshot, getRuntimePaths, listSnapshots, restoreSnapshotFiles } from '../hinet-ctl.mjs';
-import { startHubServer } from '../hub-server.mjs';
+import {
+  cmdDesktop,
+  createSnapshot,
+  decideKernelStartAction,
+  getDesktopSpawnOptions,
+  getRuntimePaths,
+  listSnapshots,
+  restoreSnapshotFiles
+} from '../hinet-ctl.mjs';
+import { createDoctorCache, startHubServer } from '../hub-server.mjs';
 import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -284,4 +292,57 @@ test('cmdDesktop --status --sandbox and hub-ui v3.0 assets are wired properly', 
   assert.ok(html.includes('id="zashboardFrame"'));
   assert.ok(html.includes('id="btnAddSub"'));
   assert.ok(html.includes('id="simSamples"'));
+});
+
+test('decideKernelStartAction and getDesktopSpawnOptions handle adopt, stale cleanup, and window visibility', () => {
+  assert.deepEqual(
+    decideKernelStartAction({ apiOk: true, winPid: 12345, pidFileState: null, platform: 'win32' }),
+    { mode: 'adopt', realPid: 12345, stalePid: null }
+  );
+  assert.deepEqual(
+    decideKernelStartAction({ apiOk: false, winPid: 12345, pidFileState: null, platform: 'win32' }),
+    { mode: 'cleanup_stale', realPid: null, stalePid: 12345 }
+  );
+  assert.deepEqual(
+    decideKernelStartAction({ apiOk: false, winPid: null, pidFileState: null, platform: 'win32' }),
+    { mode: 'fresh_start', realPid: null, stalePid: null }
+  );
+  assert.deepEqual(
+    decideKernelStartAction({ apiOk: true, winPid: null, pidFileState: { alive: true, pid: 999 }, platform: 'linux' }),
+    { mode: 'adopt', realPid: 999, stalePid: null }
+  );
+
+  assert.equal(getDesktopSpawnOptions(false).windowsHide, false);
+  assert.equal(getDesktopSpawnOptions(true).windowsHide, true);
+});
+
+test('createDoctorCache caches within TTL, coalesces concurrent loads, and supports fresh/invalidate', async () => {
+  let calls = 0;
+  const cache = createDoctorCache(async () => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return { ok: true, seq: calls };
+  }, 15000);
+
+  // 并发请求合并为同一次 loader 调用
+  const [r1, r2] = await Promise.all([cache.get(false), cache.get(false)]);
+  assert.equal(calls, 1);
+  assert.deepEqual(r1, { ok: true, seq: 1 });
+  assert.deepEqual(r2, { ok: true, seq: 1 });
+
+  // TTL 内命中缓存
+  const r3 = await cache.get(false);
+  assert.equal(calls, 1);
+  assert.deepEqual(r3, { ok: true, seq: 1 });
+
+  // fresh=true 强制刷新
+  const r4 = await cache.get(true);
+  assert.equal(calls, 2);
+  assert.deepEqual(r4, { ok: true, seq: 2 });
+
+  // invalidate 后下一次 get 触发重新加载
+  cache.invalidate();
+  const r5 = await cache.get(false);
+  assert.equal(calls, 3);
+  assert.deepEqual(r5, { ok: true, seq: 3 });
 });

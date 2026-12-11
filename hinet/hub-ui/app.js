@@ -237,10 +237,10 @@ function renderSimulateResult(result) {
   card.appendChild(grid);
 }
 
-async function loadOverviewAndConfig() {
+async function loadOverviewAndConfig({ fresh = false } = {}) {
   try {
     const [ov, cfgRes, snapRes] = await Promise.all([
-      api('/api/overview'),
+      api(fresh ? '/api/overview?fresh=1' : '/api/overview'),
       api('/api/config'),
       api('/api/snapshots')
     ]);
@@ -418,6 +418,6 @@ $('btnUpdateRules').onclick = async () => {
   }
 };
 
-$('btnRefreshDoctor').onclick = loadOverviewAndConfig;
+$('btnRefreshDoctor').onclick = () => loadOverviewAndConfig({ fresh: true });
 
 loadOverviewAndConfig();
