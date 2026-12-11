@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import {
   applyPortOffset,
+  extractSimulateTarget,
   generateConfig,
   loadRulesFile,
   parseGenArgs,
@@ -363,4 +364,45 @@ test('filterOrphanPids and countExtraNonSandboxHinetProcs protect live and sandb
   assert.equal(countExtraNonSandboxHinetProcs([procs[0], procs[3]]), 0);
   assert.equal(countExtraNonSandboxHinetProcs([procs[0]]), 0);
   assert.equal(countExtraNonSandboxHinetProcs([]), 0);
+});
+
+test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn loopback, HiChat3.0/feelgood, and URL simulateTarget', async () => {
+  const repoRulesPath = path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml');
+  const rulesCfg = loadRulesFile(repoRulesPath);
+  assert.ok(rulesCfg.office_processes.includes('HiChat3.0.exe'));
+  assert.ok(rulesCfg.feishu_domains.includes('feelgood.cn'));
+
+  const opts = parseGenArgs([
+    '--platform', 'windows',
+    '--rules', repoRulesPath,
+    '--skip-adapter-probe',
+    '--no-sub'
+  ]);
+  const { cfg } = await generateConfig(opts);
+
+  assert.equal(cfg.dns['direct-nameserver-follow-policy'], true);
+
+  const loopbackRule = 'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环';
+  const idxLoopback = cfg.rules.indexOf(loopbackRule);
+  const idxSso = cfg.rules.indexOf('DOMAIN-SUFFIX,sso360.cn,🏢 办公内网');
+  assert.ok(idxLoopback >= 0, 'main rules should contain localhost.sso360.cn loopback');
+  assert.ok(idxSso > idxLoopback, 'localhost.sso360.cn loopback must precede sso360.cn office rule');
+
+  assert.ok(cfg['sub-rules']['office-subrule'].includes(loopbackRule));
+  assert.ok(cfg['sub-rules']['app-office-feishu-10820'].includes(loopbackRule));
+  assert.ok(cfg.rules.includes('PROCESS-NAME,HiChat3.0.exe,🏢 办公内网'));
+  assert.ok(cfg.rules.includes('DOMAIN-SUFFIX,feelgood.cn,🏢 办公内网'));
+
+  assert.equal(extractSimulateTarget('https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned'), 'hisense.feishu.cn');
+  assert.equal(extractSimulateTarget('hisense.feishu.cn:443/sheets/abc?x=1'), 'hisense.feishu.cn');
+
+  const sim = simulateTraffic(
+    rulesCfg,
+    { officeIf: '办公', publicIf: 'NET', officeDns: ['10.10.2.1'] },
+    { target: 'https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned' }
+  );
+  assert.equal(sim.layer, 'P5');
+  assert.equal(sim.outboundGroup, '🏢 办公内网');
+  assert.equal(sim.normalizedTarget, 'hisense.feishu.cn');
+  assert.equal(sim.matchedRule, 'DOMAIN-SUFFIX,feishu.cn,🏢 办公内网');
 });

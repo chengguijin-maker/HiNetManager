@@ -73,6 +73,7 @@ office_processes:
   - Feishu.exe
   - Lark.exe
   - HiChat.exe
+  - HiChat3.0.exe
 
 office_domains:
   - hisense.com
@@ -83,12 +84,17 @@ office_domains:
 feishu_domains:
   - feishu.cn
   - feishucdn.com
+  - feelgood.cn
   - larkoffice.com
   - larksuite.com
+  - larksuitecdn.com
   - bytednsdoc.com
   - byteimg.com
   - bytescm.com
+  - bytecdn.cn
+  - bytedns.net
   - bytedance.com
+  - bytedanceapi.com
   - zijieapi.com
   - doubao.com
   - volccdn.com

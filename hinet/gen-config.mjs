@@ -677,6 +677,7 @@ function buildConfig(opts, facts, rulesCfg, proxyProviders) {
   const p5DomainAndRuleSets = [
     'DOMAIN,localhost,🔁 本机回环',
     'DOMAIN-SUFFIX,localhost,🔁 本机回环',
+    'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环',
     'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
     'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
     'IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve',
@@ -713,6 +714,7 @@ function buildConfig(opts, facts, rulesCfg, proxyProviders) {
     'office-subrule': [
       'DOMAIN,localhost,🔁 本机回环',
       'DOMAIN-SUFFIX,localhost,🔁 本机回环',
+      'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环',
       'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
       'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
       'MATCH,🏢 办公出口'
@@ -737,6 +739,7 @@ function buildConfig(opts, facts, rulesCfg, proxyProviders) {
     subRules[subName] = [
       'DOMAIN,localhost,🔁 本机回环',
       'DOMAIN-SUFFIX,localhost,🔁 本机回环',
+      'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环',
       'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve',
       'IP-CIDR6,::1/128,🔁 本机回环,no-resolve',
       `MATCH,${target}`
@@ -797,6 +800,7 @@ function buildConfig(opts, facts, rulesCfg, proxyProviders) {
       'default-nameserver': publicDnsEntries,
       'proxy-server-nameserver': publicDnsEntries,
       'direct-nameserver': publicDnsEntries,
+      'direct-nameserver-follow-policy': true,
       nameserver: publicDnsEntries,
       fallback: proxyDnsEntries,
       'fallback-filter': {
@@ -840,11 +844,35 @@ function matchDomainSuffix(host, suffix) {
   return h === s || h.endsWith(`.${s}`);
 }
 
+export function extractSimulateTarget(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  if (text.includes('://')) {
+    try {
+      const u = new URL(text);
+      return u.hostname.replace(/^\[|\]$/g, '');
+    } catch {
+      // fall through
+    }
+  }
+  if (!/\s/.test(text) && net.isIP(text) === 0) {
+    let hostPart = text.split(/[/?#]/)[0];
+    if (hostPart.startsWith('[')) {
+      const endBracket = hostPart.indexOf(']');
+      if (endBracket > 0) hostPart = hostPart.slice(1, endBracket);
+    } else if (/^[^:]+:\d+$/.test(hostPart)) {
+      hostPart = hostPart.slice(0, hostPart.lastIndexOf(':'));
+    }
+    return hostPart;
+  }
+  return text;
+}
+
 /**
  * 6 层优先级规则与 DNS 模拟器 (P1 -> P6)。
  */
 export function simulateTraffic(rulesCfg, facts, query = {}) {
-  const target = String(query.target || query.domain || query.ip || '').trim();
+  const target = extractSimulateTarget(query.target || query.domain || query.ip || '');
   const processName = String(query.process || '').trim();
   const inPort = query.inPort ? Number(query.inPort) : null;
   const protocol = String(query.protocol || 'tcp').toLowerCase();
@@ -862,7 +890,8 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
   const sniffSkipped = isDomain && (rulesCfg.sniffer?.skip_domains || []).some((d) => matchDomainSuffix(target, d))
     || (isDomain && NCSI_DOMAINS.some((d) => matchDomainSuffix(target, d)));
 
-  // P1: TUN 路由排除段
+  const evaluate = () => {
+    // P1: TUN 路由排除段
   if (rulesCfg.takeover_mode === 'tun' && isIp) {
     for (const cidr of rulesCfg.tun?.route_exclude_address || []) {
       if (matchIpv4Cidr(target, cidr)) {
@@ -999,10 +1028,11 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
       explanation: '命中 P5 企业办公私网段。'
     };
   }
-  if (isDomain && officeDomains.some((d) => matchDomainSuffix(target, d))) {
+  const matchedOfficeDomain = isDomain ? officeDomains.find((d) => matchDomainSuffix(target, d)) : null;
+  if (matchedOfficeDomain) {
     return {
       layer: 'P5',
-      matchedRule: `DOMAIN-SUFFIX,${target},🏢 办公内网`,
+      matchedRule: `DOMAIN-SUFFIX,${matchedOfficeDomain},🏢 办公内网`,
       outboundGroup: '🏢 办公内网',
       effectiveInterface: facts.officeIf,
       dnsUpstream: officeDns,
@@ -1053,6 +1083,12 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
     dnsUpstream: rulesCfg.profile_mode === 'cn_anti_gfw' ? proxyDns : publicDns,
     sniffSkipped,
     explanation: `未命中前 5 层，进入 P6 兜底策略组 🚀 海外代理（当前场景: ${rulesCfg.profile_mode}）。`
+  };
+  };
+
+  return {
+    ...evaluate(),
+    normalizedTarget: target
   };
 }
 
