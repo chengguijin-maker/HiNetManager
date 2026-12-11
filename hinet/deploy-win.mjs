@@ -94,10 +94,14 @@ function main() {
   }
   fs.cpSync(nodeModulesSrc, nodeModulesDst, { recursive: true, force: true });
 
-  const hinetFiles = ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml', 'sysproxy.mjs', 'hub-server.mjs'];
+  const hinetFiles = ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml', 'sysproxy.mjs', 'hub-server.mjs', 'verify-routing-cases.mjs'];
   for (const name of hinetFiles) {
     copyFileEnsure(path.join(__dirname, name), path.join(opts.target, 'hinet', name));
   }
+
+  const casesSrc = path.join(__dirname, 'tests', 'routing-cases.yaml');
+  const casesDst = path.join(opts.target, 'hinet', 'tests', 'routing-cases.yaml');
+  copyFileEnsure(casesSrc, casesDst);
 
   const hubUiSrc = path.join(__dirname, 'hub-ui');
   const hubUiDst = path.join(opts.target, 'hinet', 'hub-ui');
@@ -150,6 +154,7 @@ function main() {
       path.join(opts.target, 'package.json'),
       nodeModulesDst,
       ...hinetFiles.map((n) => path.join(opts.target, 'hinet', n)),
+      casesDst,
       hubUiDst,
       uiDst,
       ...deployedRules,

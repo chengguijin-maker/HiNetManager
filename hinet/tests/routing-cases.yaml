@@ -214,6 +214,21 @@ cases:
       mode: bypass_tun_ip
       expectHttpCodes: [200, 302]
 
+  - id: tcp-office-10-58-8000
+    category: office_ip
+    desc: 非 HTTP 内网 TCP 端口 10.18.203.58:8000
+    target: 10.18.203.58:8000
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tcp_port
+      probeHost: 10.18.203.58
+      probePort: 8000
+
   - id: ip-office-10-122
     category: office_ip
     desc: 办公内网 10.18.203.122:8081
@@ -465,6 +480,10 @@ cases:
       outboundGroup: 🏢 办公内网
       effectiveInterface: 办公
       dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: process_sample
+      processNames: [Feishu.exe, HiChat3.0.exe, Lark.exe]
 
   - id: proc-lark
     category: process_rule
@@ -810,6 +829,13 @@ cases:
       outboundGroup: 🚀 海外代理
       effectiveInterface: NET
       dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 5
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302, 401, 403, 404, 429]
 
   - id: overseas-anthropic
     category: overseas_ai_vps
@@ -820,6 +846,13 @@ cases:
       outboundGroup: 🚀 海外代理
       effectiveInterface: NET
       dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 5
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302, 401, 403, 404, 429]
 
   - id: overseas-cloudcode
     category: overseas_ai_vps
@@ -894,8 +927,169 @@ cases:
       enabled: true
       mode: tun
       expectDnsPattern: "^(104\\.20\\.|172\\.66\\.)"
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 4
       expectOutboundLog: 🚀 海外代理
       expectHttpCodes: [200, 301, 302, 403]
+
+  - id: overseas-linuxdo-17890
+    category: overseas_ai_vps
+    desc: LINUX DO 论坛经 :17890 混合代理
+    target: https://linux.do/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: proxy_17890
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 4
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302, 403]
+
+  - id: overseas-npmjs
+    category: overseas_ai_vps
+    desc: npmjs 官方源
+    target: https://registry.npmjs.org/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 5
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302]
+
+  - id: overseas-pypi
+    category: overseas_ai_vps
+    desc: PyPI 官方源
+    target: https://pypi.org/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 5
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302]
+
+  - id: overseas-raw-github
+    category: overseas_ai_vps
+    desc: GitHub Raw 内容源
+    target: https://raw.githubusercontent.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 5
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302, 403, 404]
+
+  - id: office-tvjira-17890
+    category: office_domain
+    desc: TV Jira 经 :17890 混合代理交叉验证
+    target: http://tvjira.hisense.com/login.jsp
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: proxy_17890
+      expectOutboundLog: 🏢 办公内网
+      expectHttpCodes: [200, 302]
+
+  - id: cn-baidu-17890
+    category: cn_direct
+    desc: 百度经 :17890 混合代理交叉验证
+    target: https://www.baidu.com/
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: proxy_17890
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200]
+
+  - id: wsl-overseas-linuxdo
+    category: overseas_ai_vps
+    desc: WSL2 访问 LINUX DO 防投毒验证
+    target: https://linux.do/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: wsl_curl
+      forbidRemoteIpPattern: "104\\.244\\.46\\.57"
+      maxTotalSec: 4
+      expectHttpCodes: [200, 301, 302, 403]
+
+  - id: wsl-overseas-github
+    category: overseas_ai_vps
+    desc: WSL2 访问 GitHub API
+    target: https://api.github.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: wsl_curl
+      maxTotalSec: 5
+      expectHttpCodes: [200]
+
+  - id: wsl-cn-baidu
+    category: cn_direct
+    desc: WSL2 访问国内百度
+    target: https://www.baidu.com/
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: wsl_curl
+      maxTotalSec: 4
+      expectHttpCodes: [200]
+
+  - id: wsl-office-tvjira
+    category: office_domain
+    desc: WSL2 访问海信 TV Jira
+    target: http://tvjira.hisense.com/login.jsp
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: wsl_curl
+      maxTotalSec: 4
+      expectHttpCodes: [200, 302]
 
   - id: overseas-cpa
     category: overseas_ai_vps

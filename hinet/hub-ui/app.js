@@ -1,7 +1,16 @@
 const $ = (id) => document.getElementById(id);
 let currentConfig = null;
+let savedConfigSnapshot = null;
 let latestOverview = null;
 let lastLoadedZashboardUrl = '';
+let isDirty = false;
+
+function setDirty(flag) {
+  isDirty = Boolean(flag);
+  const banner = $('dirtyBanner');
+  if (isDirty) banner.classList.remove('hidden');
+  else banner.classList.add('hidden');
+}
 
 function showToast(msg, type = 'info') {
   const el = $('toast');
@@ -32,14 +41,22 @@ function makeCapsule(label, ok, detail = '') {
   return span;
 }
 
+function makeKvCard(label, value, statusClass = '') {
+  const kv = document.createElement('div');
+  kv.className = `sim-kv ${statusClass}`.trim();
+  const sm = document.createElement('small');
+  sm.textContent = label;
+  const st = document.createElement('strong');
+  st.textContent = value;
+  kv.append(sm, st);
+  return kv;
+}
+
 function renderStatusStrip(ov) {
   const isSandbox = Boolean(ov.sandbox) || location.port === '29091';
   const sbxBadge = $('sandboxBadge');
-  if (isSandbox) {
-    sbxBadge.classList.remove('hidden');
-  } else {
-    sbxBadge.classList.add('hidden');
-  }
+  if (isSandbox) sbxBadge.classList.remove('hidden');
+  else sbxBadge.classList.add('hidden');
 
   const nicBox = $('nicCapsules');
   nicBox.innerHTML = '';
@@ -59,6 +76,47 @@ function renderStatusStrip(ov) {
   const ports = ov.doctor?.ports || {};
   for (const [port, up] of Object.entries(ports)) {
     portBox.appendChild(makeCapsule(`:${port}`, Boolean(up), up ? '监听' : '离线'));
+  }
+}
+
+function renderDnsStatusCard(summary) {
+  const box = $('dnsStatusBox');
+  box.innerHTML = '';
+  if (!summary) {
+    box.appendChild(makeKvCard('运行时 DNS 状态', '暂无 runtime-config.yaml', 'err'));
+    return;
+  }
+  box.appendChild(makeKvCard(
+    'direct-nameserver 移除状态',
+    summary.directNameserverRemoved ? '已移除（安全）' : '仍存在（需重载）',
+    summary.directNameserverRemoved ? 'ok' : 'err'
+  ));
+  box.appendChild(makeKvCard(
+    'DirectHostResolver',
+    summary.directNameserverRemoved ? '复用主 Resolver (含 DoH fallback)' : '独立 DirectResolver',
+    summary.directNameserverRemoved ? 'ok' : 'err'
+  ));
+  box.appendChild(makeKvCard('生效 fallback DoH 数量', String(summary.fallbackCount), summary.fallbackCount > 0 ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('nameserver-policy 条数', String(summary.policyCount)));
+}
+
+function renderDoctorCards(doctor) {
+  const box = $('doctorCards');
+  box.innerHTML = '';
+  if (!doctor) return;
+  const procs = doctor.processCounts || {};
+  const ports = doctor.ports || {};
+  const allPortsUp = Object.values(ports).length > 0 && Object.values(ports).every(Boolean);
+  const adapters = doctor.adapters?.adapters || {};
+
+  box.appendChild(makeKvCard('整体体检', doctor.ok ? '全部正常' : `存在 ${doctor.issues?.length || 0} 项异常`, doctor.ok ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('内核 PID', doctor.pid ? String(doctor.pid) : '未运行', doctor.running ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('进程计数', `内核=${procs.hinetManager ?? '-'} / 桌面=${procs.hinetDesktop ?? '-'}`, (procs.hinetManager ?? 1) <= 1 ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('监听端口', allPortsUp ? '全部监听中' : '部分离线', allPortsUp ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('三网卡状态', `办公=${adapters.office || '-'} / NET=${adapters.public || '-'} / TUN=${adapters.metaTun || '-'}`, adapters.office === 'Up' && adapters.public === 'Up' ? 'ok' : 'err'));
+  box.appendChild(makeKvCard('系统代理', doctor.sysproxy?.skipped ? '沙箱跳过' : (doctor.sysproxy?.enabled ? doctor.sysproxy.server : '未启用')));
+  if (Array.isArray(doctor.issues) && doctor.issues.length > 0) {
+    box.appendChild(makeKvCard('异常明细', doctor.issues.join(', '), 'err'));
   }
 }
 
@@ -82,16 +140,20 @@ function renderListeners() {
     const div = document.createElement('div');
     div.className = 'list-item';
     const text = document.createElement('span');
-    text.innerHTML = `<b>${item.name}</b> :${item.port} → ${item.target} <small>${item.remark ? `(${item.remark})` : ''}</small>`;
+    const b = document.createElement('b');
+    b.textContent = item.name;
+    const sm = document.createElement('small');
+    sm.textContent = item.remark ? ` (${item.remark})` : '';
+    text.append(b, document.createTextNode(` :${item.port} → ${item.target}`), sm);
     const btn = document.createElement('button');
     btn.className = 'btn small secondary';
     btn.textContent = '移除';
     btn.onclick = () => {
       currentConfig.app_listeners.splice(idx, 1);
+      setDirty(true);
       renderListeners();
     };
-    div.appendChild(text);
-    div.appendChild(btn);
+    div.append(text, btn);
     list.appendChild(div);
   }
 }
@@ -122,7 +184,13 @@ function renderSubs() {
     const top = document.createElement('div');
     top.className = 'sub-card-top';
     const title = document.createElement('span');
-    title.innerHTML = `<b>${sub.name || sub.id}</b> <code>${sub.id}</code> · 节点数: <b>${nodeCount}</b>`;
+    const bName = document.createElement('b');
+    bName.textContent = sub.name || sub.id;
+    const codeId = document.createElement('code');
+    codeId.textContent = sub.id;
+    const bCount = document.createElement('b');
+    bCount.textContent = String(nodeCount);
+    title.append(bName, document.createTextNode(' '), codeId, document.createTextNode(' · 节点数: '), bCount);
 
     const actions = document.createElement('div');
     actions.className = 'sub-actions';
@@ -132,9 +200,11 @@ function renderSubs() {
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.checked = sub.enabled !== false;
-    chk.onchange = () => { sub.enabled = chk.checked; };
-    lblEnable.appendChild(chk);
-    lblEnable.appendChild(document.createTextNode('启用'));
+    chk.onchange = () => {
+      sub.enabled = chk.checked;
+      setDirty(true);
+    };
+    lblEnable.append(chk, document.createTextNode('启用'));
 
     const btnRefresh = document.createElement('button');
     btnRefresh.className = 'btn small secondary';
@@ -157,6 +227,7 @@ function renderSubs() {
     btnDel.textContent = '删除';
     btnDel.onclick = () => {
       currentConfig.subscriptions.splice(idx, 1);
+      setDirty(true);
       renderSubs();
     };
 
@@ -172,31 +243,66 @@ function renderSubs() {
   }
 }
 
+function splitLines(txt) {
+  return String(txt || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
 function collectConfigFromUi() {
-  const splitLines = (txt) => txt.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   currentConfig.takeover_mode = $('takeoverMode').value;
   currentConfig.profile_mode = $('profileMode').value;
   currentConfig.allow_lan = $('chkAllowLan').checked;
   currentConfig.block_quic_on_proxy = $('chkBlockQuic').checked;
   currentConfig.bypass_processes = splitLines($('txtBypassProcs').value);
   currentConfig.office_processes = splitLines($('txtOfficeProcs').value);
+  currentConfig.office_domains = splitLines($('txtOfficeDomains').value);
+  currentConfig.feishu_domains = splitLines($('txtFeishuDomains').value);
   currentConfig.custom = {
     direct: splitLines($('txtCustomDirect').value),
     proxy: splitLines($('txtCustomProxy').value),
     office: splitLines($('txtCustomOffice').value)
   };
   currentConfig.share_links = splitLines($('txtShareLinks').value);
+  currentConfig.dns = {
+    ...(currentConfig.dns || {}),
+    public_nameservers: splitLines($('txtPublicDns').value),
+    proxy_nameservers: splitLines($('txtProxyDns').value),
+    enhanced_mode: $('selEnhancedMode').value,
+    respect_rules: $('chkRespectRules').checked,
+    listen: $('inpDnsListen').value.trim() || '127.0.0.1:15353'
+  };
+  currentConfig.tun = {
+    ...(currentConfig.tun || {}),
+    stack: $('selTunStack').value,
+    mtu: Number($('inpTunMtu').value) || 1400,
+    auto_route: $('chkTunAutoRoute').checked,
+    strict_route: $('chkTunStrictRoute').checked,
+    gso: $('chkTunGso').checked,
+    dns_hijack: splitLines($('txtTunDnsHijack').value),
+    route_exclude_address: splitLines($('txtTunRouteExclude').value)
+  };
+  currentConfig.sniffer = {
+    ...(currentConfig.sniffer || {}),
+    enable: $('chkSnifferEnable').checked,
+    force_dns_mapping: $('chkSnifferForceDns').checked,
+    parse_pure_ip: $('chkSnifferParseIp').checked,
+    skip_domains: splitLines($('txtSnifferSkip').value)
+  };
   return currentConfig;
 }
 
 function fillUiFromConfig(cfg) {
   currentConfig = cfg;
+  savedConfigSnapshot = structuredClone(cfg);
   $('takeoverMode').value = cfg.takeover_mode || 'tun';
   $('profileMode').value = cfg.profile_mode || 'company_direct';
   $('chkAllowLan').checked = Boolean(cfg.allow_lan);
   $('chkBlockQuic').checked = Boolean(cfg.block_quic_on_proxy);
   $('txtBypassProcs').value = (cfg.bypass_processes || []).join('\n');
   $('txtOfficeProcs').value = (cfg.office_processes || []).join('\n');
+  $('txtOfficeDomains').value = (cfg.office_domains || []).join('\n');
+  $('txtFeishuDomains').value = (cfg.feishu_domains || []).join('\n');
+  $('officeDomainCount').textContent = `办公 ${(cfg.office_domains || []).length}`;
+  $('feishuDomainCount').textContent = `飞书 ${(cfg.feishu_domains || []).length}`;
   $('txtCustomDirect').value = (cfg.custom?.direct || []).join('\n');
   $('txtCustomProxy').value = (cfg.custom?.proxy || []).join('\n');
   $('txtCustomOffice').value = (cfg.custom?.office || []).join('\n');
@@ -204,37 +310,175 @@ function fillUiFromConfig(cfg) {
     .map((x) => (typeof x === 'string' ? x : x.uri || ''))
     .filter(Boolean)
     .join('\n');
+
+  $('txtPublicDns').value = (cfg.dns?.public_nameservers || []).join('\n');
+  $('txtProxyDns').value = (cfg.dns?.proxy_nameservers || []).join('\n');
+  $('selEnhancedMode').value = cfg.dns?.enhanced_mode || 'redir-host';
+  $('chkRespectRules').checked = cfg.dns?.respect_rules !== false;
+  $('inpDnsListen').value = cfg.dns?.listen || '127.0.0.1:15353';
+
+  $('selTunStack').value = cfg.tun?.stack || 'gvisor';
+  $('inpTunMtu').value = cfg.tun?.mtu || 1400;
+  $('chkTunAutoRoute').checked = cfg.tun?.auto_route !== false;
+  $('chkTunStrictRoute').checked = Boolean(cfg.tun?.strict_route);
+  $('chkTunGso').checked = Boolean(cfg.tun?.gso);
+  $('txtTunDnsHijack').value = (cfg.tun?.dns_hijack || []).join('\n');
+  $('txtTunRouteExclude').value = (cfg.tun?.route_exclude_address || []).join('\n');
+
+  $('chkSnifferEnable').checked = cfg.sniffer?.enable !== false;
+  $('chkSnifferForceDns').checked = cfg.sniffer?.force_dns_mapping !== false;
+  $('chkSnifferParseIp').checked = cfg.sniffer?.parse_pure_ip !== false;
+  $('txtSnifferSkip').value = (cfg.sniffer?.skip_domains || []).join('\n');
+
+  setDirty(false);
   renderListeners();
   renderSubs();
 }
 
-function renderSimulateResult(result) {
-  $('simResult').textContent = JSON.stringify(result, null, 2);
+function renderSimulateResult(result, live = null) {
+  $('simResult').textContent = JSON.stringify(live ? { offline: result, live } : result, null, 2);
   const card = $('simVisualCard');
   card.classList.remove('hidden');
   card.innerHTML = '';
 
   const header = document.createElement('div');
-  header.innerHTML = `<b>命中层级 ${result.layer || '-'}</b> · ${result.explanation || ''}`;
+  const b = document.createElement('b');
+  b.textContent = `命中层级 ${result.layer || '-'}`;
+  header.append(b, document.createTextNode(` · ${result.explanation || ''}`));
   card.appendChild(header);
 
   const grid = document.createElement('div');
   grid.className = 'sim-grid';
-  const items = [
-    ['命中规则', result.matchedRule || '-'],
-    ['出口策略组', result.outboundGroup || '-'],
-    ['实际出站网卡', result.effectiveInterface || '-'],
-    ['DNS 上游', result.dnsUpstream || '-'],
-    ['Sniffer 状态', result.sniffSkipped ? '跳过嗅探 (skip-domain)' : '正常嗅探']
-  ];
-  for (const [k, v] of items) {
-    const kv = document.createElement('div');
-    kv.className = 'sim-kv';
-    kv.innerHTML = `<small>${k}</small><strong></strong>`;
-    kv.querySelector('strong').textContent = v;
-    grid.appendChild(kv);
+  grid.append(
+    makeKvCard('归一化目标', result.normalizedTarget || '-'),
+    makeKvCard('命中规则', result.matchedRule || '-'),
+    makeKvCard('出口策略组', result.outboundGroup || '-'),
+    makeKvCard('实际出站网卡', result.effectiveInterface || '-'),
+    makeKvCard('DNS 上游', result.dnsUpstream || '-'),
+    makeKvCard('Sniffer 状态', result.sniffSkipped ? '跳过嗅探 (skip-domain)' : '正常嗅探')
+  );
+  if (live) {
+    grid.append(
+      makeKvCard('实测 DNS IP', (live.dnsAnswers || []).join(', ') || '-', live.poisonedWarning ? 'err' : 'ok'),
+      makeKvCard('实测 HTTP / IP', `${live.httpCode ?? '-'} / ${live.remoteIp ?? '-'}`, live.poisonedWarning ? 'err' : 'ok'),
+      makeKvCard('TLS / 总耗时', `${live.tlsTimeSec ?? '-'}s / ${live.totalTimeSec ?? '-'}s`),
+      makeKvCard('防投毒状态', live.poisonedWarning ? '⚠️ 命中黑洞 IP' : '正常', live.poisonedWarning ? 'err' : 'ok'),
+      makeKvCard('内核命中日志', live.matchedLogLine || (live.errors?.length ? live.errors.join('; ') : '无日志记录'))
+    );
   }
   card.appendChild(grid);
+}
+
+function renderVerifyReport(res) {
+  const box = $('verifyReportBox');
+  box.innerHTML = '';
+
+  const summary = document.createElement('div');
+  summary.className = 'sim-grid mb-12';
+  summary.append(
+    makeKvCard('离线全量', `${res.offline.passed}/${res.offline.total} 通过`, res.offline.failed === 0 ? 'ok' : 'err'),
+    makeKvCard('依赖 .mrs 用例', String(res.offline.mrsDependentCount || 0)),
+    makeKvCard('耗时', `${res.durationMs ?? '-'} ms`)
+  );
+  if (res.live) {
+    summary.appendChild(makeKvCard('真机 --live 实测', `${res.live.passed}/${res.live.total} 通过 (跳过 ${res.live.skipped || 0})`, res.live.failed === 0 ? 'ok' : 'err'));
+  } else if (res.sandboxSkippedLive) {
+    summary.appendChild(makeKvCard('真机实测', '沙箱模式自动跳过 --live', 'ok'));
+  }
+  box.appendChild(summary);
+
+  const table = document.createElement('table');
+  table.className = 'data-table';
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th>#</th><th>分类</th><th>通过</th><th>总计</th><th>失败</th></tr>';
+  table.appendChild(thead);
+  const tbody = document.createElement('tbody');
+  let idx = 1;
+  for (const [cat, st] of Object.entries(res.offline.byCategory || {})) {
+    const tr = document.createElement('tr');
+    for (const val of [idx++, cat, st.passed, st.total, st.failed]) {
+      const td = document.createElement('td');
+      td.textContent = String(val);
+      tr.appendChild(td);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  box.appendChild(table);
+
+  const failures = [
+    ...(res.offline.details || []).filter((d) => !d.ok).map((d) => `[离线] ${d.id}: ${(d.mismatches || []).join('; ')}`),
+    ...((res.live?.details || []).filter((d) => !d.ok).map((d) => `[真机] ${d.id}: ${(d.errors || []).join('; ')}`))
+  ];
+  if (failures.length > 0) {
+    const pre = document.createElement('pre');
+    pre.className = 'codebox mt-8';
+    pre.textContent = failures.join('\n');
+    box.appendChild(pre);
+  }
+}
+
+function renderConnectionsSummary(data) {
+  const box = $('connsSummaryBox');
+  box.innerHTML = '';
+
+  const info = document.createElement('div');
+  info.className = 'hint mb-12';
+  info.textContent = `当前活跃连接总数: ${data.totalConnections}（展示前 ${data.connections.length} 条）| 异常告警日志: ${data.warningLogs.length} 条`;
+  box.appendChild(info);
+
+  const table = document.createElement('table');
+  table.className = 'data-table';
+  table.innerHTML = '<thead><tr><th>#</th><th>目标主机</th><th>进程</th><th>命中规则</th><th>策略链</th><th>快捷加白名单</th></tr></thead>';
+  const tbody = document.createElement('tbody');
+
+  data.connections.forEach((c, i) => {
+    const tr = document.createElement('tr');
+    const hostVal = c.host && c.host !== '-' ? c.host : c.destinationIP;
+    for (const txt of [String(i + 1), hostVal, c.process, `${c.rule}${c.rulePayload ? `(${c.rulePayload})` : ''}`, (c.chains || []).join(' > ')]) {
+      const td = document.createElement('td');
+      td.textContent = txt;
+      tr.appendChild(td);
+    }
+    const tdAct = document.createElement('td');
+    const actBox = document.createElement('div');
+    actBox.className = 'sub-actions';
+    for (const [label, bucket, elId] of [['+直连', 'direct', 'txtCustomDirect'], ['+代理', 'proxy', 'txtCustomProxy'], ['+办公', 'office', 'txtCustomOffice']]) {
+      const b = document.createElement('button');
+      b.className = 'btn small secondary';
+      b.textContent = label;
+      b.onclick = () => {
+        if (!hostVal || hostVal === '-') return;
+        const lines = splitLines($(elId).value);
+        if (!lines.includes(hostVal)) {
+          lines.push(hostVal);
+          $(elId).value = lines.join('\n');
+          currentConfig.custom = currentConfig.custom || {};
+          currentConfig.custom[bucket] = lines;
+          setDirty(true);
+          showToast(`已将 ${hostVal} 加入 custom.${bucket}（未保存）`, 'info');
+        }
+      };
+      actBox.appendChild(b);
+    }
+    tdAct.appendChild(actBox);
+    tr.appendChild(tdAct);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  box.appendChild(table);
+
+  if (data.warningLogs.length > 0 || data.recentLogs.length > 0) {
+    const details = document.createElement('details');
+    details.className = 'raw-details';
+    const sum = document.createElement('summary');
+    sum.textContent = `查看异常告警 (${data.warningLogs.length}) 与最近日志 (${data.recentLogs.length})`;
+    const pre = document.createElement('pre');
+    pre.className = 'codebox';
+    pre.textContent = [...data.warningLogs, '--- 最近日志 ---', ...data.recentLogs].join('\n');
+    details.append(sum, pre);
+    box.appendChild(details);
+  }
 }
 
 async function loadOverviewAndConfig({ fresh = false } = {}) {
@@ -251,6 +495,8 @@ async function loadOverviewAndConfig({ fresh = false } = {}) {
     $('metaSummary').textContent = `出口: ${ov.kernel?.overseasNow || '-'} | 办公: ${ov.kernel?.officeNow || '-'}`;
     $('doctorBox').textContent = JSON.stringify(ov.doctor, null, 2);
     renderStatusStrip(ov);
+    renderDnsStatusCard(ov.runtimeDnsSummary);
+    renderDoctorCards(ov.doctor);
     syncZashboardUrl(ov);
     fillUiFromConfig(cfgRes.config);
 
@@ -259,7 +505,12 @@ async function loadOverviewAndConfig({ fresh = false } = {}) {
     for (const s of snapRes.snapshots || []) {
       const div = document.createElement('div');
       div.className = 'list-item';
-      div.innerHTML = `<span><b>${s.id}</b> <small>${s.reason || ''}</small></span>`;
+      const sp = document.createElement('span');
+      const b = document.createElement('b');
+      b.textContent = s.id;
+      const sm = document.createElement('small');
+      sm.textContent = ` ${s.reason || ''}`;
+      sp.append(b, sm);
       const btn = document.createElement('button');
       btn.className = 'btn small';
       btn.textContent = '回滚';
@@ -267,12 +518,12 @@ async function loadOverviewAndConfig({ fresh = false } = {}) {
         try {
           await api('/api/snapshots/rollback', { method: 'POST', body: JSON.stringify({ id: s.id }) });
           showToast(`已回滚至快照 ${s.id} 并热重载`, 'ok');
-          loadOverviewAndConfig();
+          loadOverviewAndConfig({ fresh: true });
         } catch (e) {
           showToast(`回滚失败: ${e.message}`, 'err');
         }
       };
-      div.appendChild(btn);
+      div.append(sp, btn);
       snapList.appendChild(div);
     }
   } catch (err) {
@@ -292,6 +543,29 @@ document.querySelectorAll('.tab').forEach((btn) => {
   };
 });
 
+[
+  'takeoverMode', 'profileMode', 'chkAllowLan', 'chkBlockQuic',
+  'txtBypassProcs', 'txtOfficeProcs', 'txtOfficeDomains', 'txtFeishuDomains',
+  'txtCustomDirect', 'txtCustomProxy', 'txtCustomOffice', 'txtShareLinks',
+  'txtPublicDns', 'txtProxyDns', 'selEnhancedMode', 'chkRespectRules', 'inpDnsListen',
+  'selTunStack', 'inpTunMtu', 'chkTunAutoRoute', 'chkTunStrictRoute', 'chkTunGso',
+  'txtTunDnsHijack', 'txtTunRouteExclude',
+  'chkSnifferEnable', 'chkSnifferForceDns', 'chkSnifferParseIp', 'txtSnifferSkip'
+].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener('input', () => setDirty(true));
+  if (el && (el.tagName === 'SELECT' || el.type === 'checkbox')) {
+    el.addEventListener('change', () => setDirty(true));
+  }
+});
+
+$('btnDiscardChanges').onclick = () => {
+  if (savedConfigSnapshot) {
+    fillUiFromConfig(structuredClone(savedConfigSnapshot));
+    showToast('已放弃未保存修改', 'info');
+  }
+};
+
 $('btnAddListener').onclick = () => {
   const name = $('newListenerName').value.trim();
   const port = Number($('newListenerPort').value);
@@ -308,6 +582,7 @@ $('btnAddListener').onclick = () => {
   $('newListenerName').value = '';
   $('newListenerPort').value = '';
   $('newListenerRemark').value = '';
+  setDirty(true);
   renderListeners();
 };
 
@@ -340,6 +615,7 @@ $('btnAddSub').onclick = () => {
   $('newSubName').value = '';
   $('newSubSource').value = '';
   $('newSubPrefix').value = '';
+  setDirty(true);
   renderSubs();
 };
 
@@ -373,7 +649,7 @@ $('btnApply').onclick = async () => {
       body: JSON.stringify({ config: collectConfigFromUi() })
     });
     showToast(`已安全应用并热重载 (快照 ${res.snapshotId}, PID ${res.pid})`, 'ok');
-    loadOverviewAndConfig();
+    loadOverviewAndConfig({ fresh: true });
   } catch (err) {
     showToast(`安全应用失败: ${err.message}`, 'err');
   }
@@ -395,6 +671,51 @@ $('btnSimulate').onclick = async () => {
   }
 };
 
+$('btnProbeLive').onclick = async () => {
+  try {
+    showToast('正在执行真机 DNS 查询与实际连通探针...', 'info');
+    const res = await api('/api/probe', {
+      method: 'POST',
+      body: JSON.stringify({
+        target: $('simTarget').value.trim(),
+        process: $('simProcess').value.trim(),
+        inPort: $('simInPort').value ? Number($('simInPort').value) : null,
+        mode: $('probeMode').value
+      })
+    });
+    renderSimulateResult(res.offline, res.live);
+    showToast(res.live?.poisonedWarning ? '⚠️ 检测到 DNS 投毒风险' : '真机探针实测完成', res.live?.poisonedWarning ? 'err' : 'ok');
+  } catch (err) {
+    showToast(`真机探针失败: ${err.message}`, 'err');
+  }
+};
+
+async function runVerifySuite(live) {
+  try {
+    showToast(live ? '正在运行全场景真机实测验收（可能需要 15-30s）...' : '正在运行离线全量验证...', 'info');
+    const res = await api('/api/verify', {
+      method: 'POST',
+      body: JSON.stringify({ live, category: $('verifyCategory').value })
+    });
+    renderVerifyReport(res);
+    showToast(res.ok ? '全场景验收套件全部通过！' : '验收套件存在失败项，请查看明细', res.ok ? 'ok' : 'err');
+  } catch (err) {
+    showToast(`验收运行失败: ${err.message}`, 'err');
+  }
+}
+
+$('btnRunVerifyOffline').onclick = () => runVerifySuite(false);
+$('btnRunVerifyLive').onclick = () => runVerifySuite(true);
+
+$('btnRefreshConns').onclick = async () => {
+  try {
+    const res = await api('/api/connections/summary');
+    renderConnectionsSummary(res);
+  } catch (err) {
+    showToast(`获取连接摘要失败: ${err.message}`, 'err');
+  }
+};
+
 $('btnRefreshProviders').onclick = async () => {
   try {
     const ids = (currentConfig?.subscriptions || []).filter((s) => s.enabled !== false).map((s) => s.id);
@@ -412,7 +733,7 @@ $('btnUpdateRules').onclick = async () => {
     showToast('正在更新 4 个 .mrs 规则集与 GeoIP...', 'info');
     await api('/api/providers/refresh', { method: 'POST', body: JSON.stringify({ type: 'rules' }) });
     showToast('规则集更新并热重载完成', 'ok');
-    loadOverviewAndConfig();
+    loadOverviewAndConfig({ fresh: true });
   } catch (err) {
     showToast(`更新规则集失败: ${err.message}`, 'err');
   }

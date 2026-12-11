@@ -24,9 +24,15 @@ import {
   listSnapshots,
   restoreSnapshotFiles
 } from '../hinet-ctl.mjs';
-import { createDoctorCache, startHubServer } from '../hub-server.mjs';
+import { createDoctorCache, mergeEditableRules, startHubServer } from '../hub-server.mjs';
 import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
-import { evaluateOfflineCases, loadRoutingCases } from '../verify-routing-cases.mjs';
+import {
+  evaluateOfflineCases,
+  loadRoutingCases,
+  matchesLogDestinationHost,
+  parseCurlWriteout,
+  validateCurlMetrics
+} from '../verify-routing-cases.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -436,4 +442,165 @@ test('P2 :10820 and P5 loopback alignment plus full 76-case routing-cases.yaml o
   assert.ok(report.total >= 60, `expected >= 60 cases, got ${report.total}`);
   assert.equal(report.failed, 0);
   assert.equal(report.ok, true);
+});
+
+test('cn_anti_gfw vs company_direct presets, takeover modes, and block_quic_on_proxy toggle', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-modes-'));
+  try {
+    const makeCfg = async (overrides) => {
+      const rf = path.join(tmpDir, 'rules.yaml');
+      fs.writeFileSync(rf, YAML.stringify({
+        takeover_mode: 'tun',
+        profile_mode: 'company_direct',
+        block_quic_on_proxy: false,
+        ...overrides
+      }), 'utf8');
+      const opts = parseGenArgs(['--platform', 'windows', '--rules', rf, '--skip-adapter-probe', '--no-sub']);
+      opts.providersDir = path.join(tmpDir, 'providers');
+      return await generateConfig(opts);
+    };
+
+    const companyDirect = await makeCfg({ profile_mode: 'company_direct', takeover_mode: 'tun', block_quic_on_proxy: false });
+    const antiGfw = await makeCfg({ profile_mode: 'cn_anti_gfw', takeover_mode: 'system_proxy', block_quic_on_proxy: true });
+    const portOnly = await makeCfg({ takeover_mode: 'port_only' });
+
+    assert.equal(companyDirect.cfg.tun.enable, true);
+    assert.equal(antiGfw.cfg.tun.enable, false);
+    assert.equal(portOnly.cfg.tun.enable, false);
+    assert.ok(antiGfw.cfg.rules.includes('RULE-SET,gfw,🚀 海外代理'));
+    assert.equal(companyDirect.cfg.rules.includes('RULE-SET,gfw,🚀 海外代理'), false);
+    assert.ok(antiGfw.cfg.rules.includes('AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'));
+    assert.equal(companyDirect.cfg.rules.includes('AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'), false);
+    assert.equal(companyDirect.cfg.dns['direct-nameserver'], undefined);
+    assert.ok(antiGfw.cfg.dns.fallback.length >= 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mergeEditableRules validation and hub-server v3.1 APIs integration test', async () => {
+  assert.throws(
+    () => mergeEditableRules({ dns: { public_nameservers: ['223.5.5.5'] } }, { dns: { public_nameservers: [] } }),
+    /public_nameservers/
+  );
+  assert.throws(
+    () => mergeEditableRules({ tun: { mtu: 1400 } }, { tun: { mtu: 900 } }),
+    /mtu/
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-hub-int-'));
+  const rulesFile = path.join(tmpDir, 'rules.yaml');
+  fs.copyFileSync(path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml'), rulesFile);
+  const configFile = path.join(tmpDir, 'runtime-config.yaml');
+  fs.writeFileSync(configFile, YAML.stringify({
+    dns: {
+      'enhanced-mode': 'redir-host',
+      'respect-rules': true,
+      listen: '127.0.0.1:15353',
+      fallback: ['https://1.1.1.1/dns-query#🚀 海外代理'],
+      'nameserver-policy': { '+.feishu.cn': ['10.10.2.1#办公'] }
+    }
+  }), 'utf8');
+
+  const rt = {
+    ...getRuntimePaths(tmpDir),
+    rulesFile,
+    configFile,
+    isSandbox: true
+  };
+  const handle = await startHubServer({
+    port: 0,
+    ctlAddr: '127.0.0.1:59998',
+    rulesFile,
+    rt,
+    skipSysProxy: true,
+    forceDisableTun: true
+  });
+  const addr = handle.server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const ov = await (await fetch(`${baseUrl}/api/overview`)).json();
+    assert.equal(ov.ok, true);
+    assert.equal(ov.runtimeDnsSummary.directNameserverRemoved, true);
+    assert.equal(ov.runtimeDnsSummary.fallbackCount, 1);
+
+    const cfgRes = await (await fetch(`${baseUrl}/api/config`)).json();
+    assert.equal(cfgRes.ok, true);
+
+    const badMtu = await fetch(`${baseUrl}/api/config/dry-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ config: { tun: { mtu: 1000 } } })
+    });
+    assert.equal(badMtu.ok, false);
+
+    const simRes = await (await fetch(`${baseUrl}/api/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'https://linux.do/' })
+    })).json();
+    assert.equal(simRes.ok, true);
+    assert.equal(simRes.result.layer, 'P6');
+
+    const verifyRes = await (await fetch(`${baseUrl}/api/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ live: true, category: 'ncsi' })
+    })).json();
+    assert.equal(verifyRes.ok, true);
+    assert.equal(verifyRes.sandboxSkippedLive, true);
+    assert.equal(verifyRes.offline.passed, 2);
+
+    const connRes = await (await fetch(`${baseUrl}/api/connections/summary`)).json();
+    assert.equal(connRes.ok, true);
+    assert.ok(Array.isArray(connRes.connections));
+
+    const badOrigin = await fetch(`${baseUrl}/api/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example.com' },
+      body: JSON.stringify({ live: false })
+    });
+    assert.equal(badOrigin.status, 403);
+  } finally {
+    await handle.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('verify-routing-cases parseCurlWriteout and validateCurlMetrics enforce anti-poisoning and latency guards', () => {
+  const m = parseCurlWriteout('code=403 ip=104.244.46.57 tls=0.000 total=6.012');
+  assert.equal(m.httpCode, 403);
+  assert.equal(m.remoteIp, '104.244.46.57');
+  assert.equal(m.totalTimeSec, 6.012);
+
+  const errs = validateCurlMetrics(m, {
+    expectHttpCodes: [200, 403],
+    forbidRemoteIpPattern: '104\\.244\\.46\\.57',
+    maxTotalSec: 4
+  });
+  assert.equal(errs.length, 2);
+  assert.ok(errs.some((e) => e.includes('forbidden pattern')));
+  assert.ok(errs.some((e) => e.includes('maxTotalSec')));
+
+  const good = parseCurlWriteout('code=200 ip=172.66.166.61 tls=0.250 total=0.410');
+  assert.deepEqual(validateCurlMetrics(good, {
+    expectHttpCodes: [200, 403],
+    forbidRemoteIpPattern: '104\\.244\\.46\\.57',
+    maxTotalSec: 4
+  }), []);
+});
+
+test('matchesLogDestinationHost only matches destination host after -->', () => {
+  const feishuSrc127 = 'time="2026-12-11T21:08:54+08:00" level=info msg="[TCP] 127.0.0.1:61918 --> api100-eeft-mixed-quic-v6-lf.feishu.cn:443 match Match using 🏢 办公内网"';
+  assert.equal(matchesLogDestinationHost(feishuSrc127, '127.0.0.1'), false);
+
+  const dest127 = 'time="2026-12-11T21:08:54+08:00" level=info msg="[TCP] 198.18.0.1:50000 --> 127.0.0.1:19091 match Match using 🔁 本机回环"';
+  assert.equal(matchesLogDestinationHost(dest127, '127.0.0.1'), true);
+
+  const destLinuxdo = 'time="2026-12-11T21:08:54+08:00" level=info msg="[TCP] 198.18.0.1:49611(curl.exe) --> linux.do:443 match Match using 🚀 海外代理"';
+  assert.equal(matchesLogDestinationHost(destLinuxdo, 'linux.do'), true);
+
+  const destSub = 'time="2026-12-11T21:08:54+08:00" level=info msg="[TCP] 198.18.0.1:50001 --> 127.0.0.1.example.com:443 match Match using 🚀 海外代理"';
+  assert.equal(matchesLogDestinationHost(destSub, '127.0.0.1'), false);
 });

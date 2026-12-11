@@ -29,6 +29,12 @@ import {
   runDryRun,
   safeApplyAndReload
 } from './hinet-ctl.mjs';
+import {
+  evaluateOfflineCases,
+  loadRoutingCases,
+  probeSingleTarget,
+  runLiveProbes
+} from './verify-routing-cases.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -135,7 +141,39 @@ async function fetchKernelJson(ctlAddr, secret, pathname) {
   }
 }
 
-function mergeEditableRules(existingRaw, patch) {
+function cleanStringList(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const s = String(item ?? '').trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
+
+function readRuntimeDnsSummary(configFile) {
+  try {
+    if (!configFile || !fs.existsSync(configFile)) return null;
+    const doc = YAML.parse(fs.readFileSync(configFile, 'utf8')) || {};
+    const dns = doc.dns || {};
+    return {
+      directNameserverRemoved: dns['direct-nameserver'] === undefined && dns['direct-nameserver-follow-policy'] === undefined,
+      fallbackCount: Array.isArray(dns.fallback) ? dns.fallback.length : 0,
+      fallback: Array.isArray(dns.fallback) ? dns.fallback : [],
+      policyCount: Object.keys(dns['nameserver-policy'] || {}).length,
+      enhancedMode: dns['enhanced-mode'] || null,
+      respectRules: Boolean(dns['respect-rules']),
+      listen: dns.listen || null
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function mergeEditableRules(existingRaw, patch) {
   const next = structuredClone(existingRaw || {});
   const allowedTop = [
     'takeover_mode',
@@ -155,6 +193,42 @@ function mergeEditableRules(existingRaw, patch) {
   ];
   for (const key of allowedTop) {
     if (patch[key] !== undefined) next[key] = patch[key];
+  }
+  for (const k of ['office_domains', 'feishu_domains', 'bypass_processes', 'office_processes', 'share_links']) {
+    if (Array.isArray(next[k])) next[k] = cleanStringList(next[k]);
+  }
+  if (next.custom && typeof next.custom === 'object') {
+    for (const b of ['direct', 'proxy', 'office']) {
+      if (Array.isArray(next.custom[b])) next.custom[b] = cleanStringList(next.custom[b]);
+    }
+  }
+  if (next.dns && typeof next.dns === 'object') {
+    if (next.dns.public_nameservers !== undefined) {
+      next.dns.public_nameservers = cleanStringList(next.dns.public_nameservers);
+      if (next.dns.public_nameservers.length === 0) {
+        throw new Error('dns.public_nameservers 至少保留 1 项非空 DNS');
+      }
+    }
+    if (next.dns.proxy_nameservers !== undefined) {
+      next.dns.proxy_nameservers = cleanStringList(next.dns.proxy_nameservers);
+      if (next.dns.proxy_nameservers.length === 0) {
+        throw new Error('dns.proxy_nameservers 至少保留 1 项非空 DoH/DNS');
+      }
+    }
+  }
+  if (next.tun && typeof next.tun === 'object') {
+    if (next.tun.mtu !== undefined) {
+      const mtu = Number(next.tun.mtu);
+      if (!Number.isInteger(mtu) || mtu < 1200 || mtu > 1500) {
+        throw new Error(`tun.mtu 必须为 1200..1500 的整数（当前: ${next.tun.mtu}）`);
+      }
+      next.tun.mtu = mtu;
+    }
+    if (Array.isArray(next.tun.dns_hijack)) next.tun.dns_hijack = cleanStringList(next.tun.dns_hijack);
+    if (Array.isArray(next.tun.route_exclude_address)) next.tun.route_exclude_address = cleanStringList(next.tun.route_exclude_address);
+  }
+  if (next.sniffer && typeof next.sniffer === 'object' && Array.isArray(next.sniffer.skip_domains)) {
+    next.sniffer.skip_domains = cleanStringList(next.sniffer.skip_domains);
   }
   if (Array.isArray(patch.subscriptions)) {
     const oldById = new Map((Array.isArray(existingRaw?.subscriptions) ? existingRaw.subscriptions : []).map((s) => [s.id, s]));
@@ -244,6 +318,7 @@ export async function startHubServer({
     () => cmdDoctor(null, ['--rules', rulesFile], rt, { portOffset: effectivePortOffset, skipSysProxy: effectiveSkipSysProxy }),
     15000
   );
+  let verifyRunning = false;
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -275,6 +350,7 @@ export async function startHubServer({
           profile_mode: rulesCfg.profile_mode,
           allow_lan: rulesCfg.allow_lan,
           block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
+          runtimeDnsSummary: readRuntimeDnsSummary(rt.configFile),
           kernel: {
             configs: kernelConfigs,
             overseasNow: kernelProxies?.proxies?.['🚀 海外代理']?.now || null,
@@ -383,6 +459,110 @@ export async function startHubServer({
         const facts = loadNetworkFacts({ ...genOpts, skipAdapterProbe: true });
         const result = simulateTraffic(rulesCfg, facts, body);
         return sendJson(res, 200, { ok: true, query: body, result });
+      }
+
+      if (pathname === '/api/probe' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const target = String(body.target || '').trim();
+        if (!target) return sendJson(res, 400, { ok: false, error: 'target 不能为空' });
+        const rulesCfg = loadRulesFile(rulesFile);
+        const genOpts = parseGenArgs(['--rules', rulesFile]);
+        const facts = loadNetworkFacts({ ...genOpts, skipAdapterProbe: true });
+        const out = await probeSingleTarget({
+          target,
+          processName: String(body.process || ''),
+          inPort: body.inPort ? Number(body.inPort) : null,
+          mode: String(body.mode || 'tun'),
+          ctlAddr,
+          logPath: rt.logFile,
+          rulesCfg,
+          facts
+        });
+        return sendJson(res, 200, { ok: true, ...out });
+      }
+
+      if (pathname === '/api/verify' && req.method === 'POST') {
+        if (verifyRunning) {
+          return sendJson(res, 409, { ok: false, error: '验收套件正在运行中，请勿并发触发' });
+        }
+        verifyRunning = true;
+        const startedAt = Date.now();
+        try {
+          const body = await readJsonBody(req);
+          const wantLive = Boolean(body.live);
+          const category = String(body.category || '').trim();
+          const doc = loadRoutingCases(path.join(__dirname, 'tests', 'routing-cases.yaml'));
+          const rulesCfg = loadRulesFile(rulesFile);
+          const genOpts = parseGenArgs(['--rules', rulesFile]);
+          const facts = loadNetworkFacts({
+            ...genOpts,
+            platform: 'windows',
+            skipAdapterProbe: true,
+            officeIf: '办公',
+            publicIf: 'NET',
+            officeDns: ['10.10.2.1']
+          });
+          const offline = evaluateOfflineCases({ cases: doc.cases, rulesCfg, facts, category });
+          const sandboxSkippedLive = Boolean(wantLive && rt.isSandbox);
+          const live = (wantLive && !rt.isSandbox)
+            ? await runLiveProbes({ cases: doc.cases, category, logPath: rt.logFile, ctlAddr })
+            : null;
+          const ok = offline.ok && (!live || live.ok);
+          return sendJson(res, 200, {
+            ok,
+            durationMs: Date.now() - startedAt,
+            sandboxSkippedLive,
+            offline,
+            live
+          });
+        } finally {
+          verifyRunning = false;
+        }
+      }
+
+      if (pathname === '/api/connections/summary' && req.method === 'GET') {
+        const rawConn = await fetchKernelJson(ctlAddr, secret, '/connections');
+        const list = Array.isArray(rawConn?.connections) ? rawConn.connections : [];
+        const connections = list
+          .slice()
+          .sort((a, b) => String(b.start || '').localeCompare(String(a.start || '')))
+          .slice(0, 50)
+          .map((c) => ({
+            id: c.id,
+            host: c.metadata?.host || c.metadata?.destinationIP || '-',
+            process: c.metadata?.process || '-',
+            rule: c.rule || '-',
+            rulePayload: c.rulePayload || '',
+            chains: c.chains || [],
+            destinationIP: c.metadata?.destinationIP || '-',
+            remoteDestination: c.metadata?.remoteDestination || '-',
+            network: c.metadata?.network || '-',
+            upload: c.upload || 0,
+            download: c.download || 0,
+            start: c.start || ''
+          }));
+
+        let recentLogs = [];
+        let warningLogs = [];
+        if (rt.logFile && fs.existsSync(rt.logFile)) {
+          const stat = fs.statSync(rt.logFile);
+          const readLen = Math.min(stat.size, 64 * 1024);
+          const fd = fs.openSync(rt.logFile, 'r');
+          const buf = Buffer.alloc(readLen);
+          fs.readSync(fd, buf, 0, readLen, stat.size - readLen);
+          fs.closeSync(fd);
+          const lines = buf.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-120);
+          recentLogs = lines.slice(-40);
+          warningLogs = lines.filter((l) => /level=(error|warning)|timeout|failed|ERR/i.test(l)).slice(-30);
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          totalConnections: list.length,
+          connections,
+          recentLogs,
+          warningLogs
+        });
       }
 
       if (pathname === '/api/snapshots' && req.method === 'GET') {
