@@ -276,11 +276,96 @@ async function waitForReady(ctlAddr, secret, pid, timeoutMs = 12000) {
   throw new Error(`等待 Controller/WebUI 就绪超时 (${timeoutMs}ms): ${lastErr}`);
 }
 
-function findWinHiNetPid() {
-  if (process.platform !== 'win32') return null;
+export function filterOrphanPids(procs, keepPids = []) {
+  const keepSet = new Set(
+    (keepPids || []).map((p) => Number(p)).filter((p) => Number.isInteger(p) && p > 0)
+  );
+  const out = new Set();
+  for (const item of procs || []) {
+    const pid = typeof item === 'number' ? item : Number(item?.pid);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    if (keepSet.has(pid)) continue;
+    const ports = Array.isArray(item?.listeningPorts) ? item.listeningPorts.map(Number) : [];
+    if (ports.includes(29090)) continue;
+    out.add(pid);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+export function countExtraNonSandboxHinetProcs(procs) {
+  const nonSandbox = (procs || []).filter((p) => {
+    const ports = Array.isArray(p?.listeningPorts) ? p.listeningPorts.map(Number) : [];
+    return !ports.includes(29090);
+  });
+  return Math.max(0, nonSandbox.length - 1);
+}
+
+function inspectWinProcessState() {
+  if (process.platform !== 'win32') {
+    return { hinetManagerProcs: [], hinetDesktopCount: 0 };
+  }
+  const psCmd = [
+    '$l=@{};',
+    'Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p=[int]$_.OwningProcess; if(-not $l.ContainsKey($p)){$l[$p]=@()}; $l[$p]+=[int]$_.LocalPort };',
+    '$hm=@(Get-Process -Name "HiNetManager" -ErrorAction SilentlyContinue | ForEach-Object { $id=[int]$_.Id; [pscustomobject]@{ pid=$id; listeningPorts=@($l[$id]) } });',
+    '$hd=(Get-Process -Name "HiNetDesktop" -ErrorAction SilentlyContinue | Measure-Object).Count;',
+    '[pscustomobject]@{ hinetManagerProcs=$hm; hinetDesktopCount=[int]$hd } | ConvertTo-Json -Depth 4 -Compress'
+  ].join(' ');
   const res = spawnSync(
     'powershell',
-    ['-NoProfile', '-Command', "(Get-Process -Name 'HiNetManager' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id)"],
+    ['-NoProfile', '-Command', psCmd],
+    { encoding: 'utf8', windowsHide: true, timeout: 6000 }
+  );
+  if (res.status !== 0) {
+    return { hinetManagerProcs: [], hinetDesktopCount: 0 };
+  }
+  try {
+    const parsed = JSON.parse((res.stdout || '').trim() || '{}');
+    const hm = Array.isArray(parsed.hinetManagerProcs)
+      ? parsed.hinetManagerProcs
+      : (parsed.hinetManagerProcs ? [parsed.hinetManagerProcs] : []);
+    return {
+      hinetManagerProcs: hm.map((x) => ({
+        pid: Number(x.pid),
+        listeningPorts: Array.isArray(x.listeningPorts) ? x.listeningPorts.map(Number) : []
+      })).filter((x) => Number.isInteger(x.pid) && x.pid > 0),
+      hinetDesktopCount: Number(parsed.hinetDesktopCount) || 0
+    };
+  } catch {
+    return { hinetManagerProcs: [], hinetDesktopCount: 0 };
+  }
+}
+
+export function listWinHiNetProcesses() {
+  return inspectWinProcessState().hinetManagerProcs;
+}
+
+export function cleanupOrphanWinHiNetProcesses(keepPids = [], gsudoPath = resolveGsudoPath()) {
+  if (process.platform !== 'win32') {
+    return { ok: true, skipped: true, killed: [] };
+  }
+  const orphans = filterOrphanPids(listWinHiNetProcesses(), keepPids);
+  if (orphans.length === 0) {
+    return { ok: true, killed: [] };
+  }
+  const idList = orphans.join(',');
+  const psCmd = `Stop-Process -Id ${idList} -Force -ErrorAction SilentlyContinue`;
+  const useSudo = !isWinAdmin() && Boolean(gsudoPath);
+  const cmd = useSudo ? gsudoPath : 'powershell';
+  const args = useSudo
+    ? ['powershell', '-NoProfile', '-Command', psCmd]
+    : ['-NoProfile', '-Command', psCmd];
+  spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+  return { ok: true, killed: orphans };
+}
+
+function findWinHiNetPid(ctlPort = 19090) {
+  if (process.platform !== 'win32') return null;
+  const portNum = Number(ctlPort) || 19090;
+  const psCmd = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess); if ($p) { $p } else { Get-Process -Name 'HiNetManager' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id }`;
+  const res = spawnSync(
+    'powershell',
+    ['-NoProfile', '-Command', psCmd],
     { encoding: 'utf8', windowsHide: true, timeout: 5000 }
   );
   const pid = Number((res.stdout || '').trim());
@@ -774,6 +859,7 @@ async function cmdStart(foreground, noHub, explicitBin, passThrough) {
     fs.writeFileSync(rt.metaFile, JSON.stringify(meta, null, 2), 'utf8');
 
     const reloadRes = await safeApplyAndReload(genOpts, explicitBin, 'adopt-reload', { rt });
+    cleanupOrphanWinHiNetProcesses([decision.realPid], resolveGsudoPath());
 
     if (foreground) {
       let hubHandle = null;
@@ -940,6 +1026,7 @@ async function cmdStart(foreground, noHub, explicitBin, passThrough) {
 
   await waitForReady(genOpts.portCtl, genOpts.secret, needElevate ? null : child.pid);
   const realPid = needElevate ? (findWinHiNetPid() || child.pid) : child.pid;
+  cleanupOrphanWinHiNetProcesses([realPid], gsudoPath);
   syncSystemProxyForMode(summary.takeoverMode, summary.mixedPort);
 
   fs.writeFileSync(rt.pidFile, `${realPid}\n`, 'utf8');
@@ -988,6 +1075,7 @@ async function cmdStop() {
       targetPid = winKernelPid;
       stopped = killWinProcessTree(winKernelPid, gsudoPath) || stopped;
     }
+    cleanupOrphanWinHiNetProcesses([], gsudoPath);
     if (fs.existsSync(rt.pidFile)) fs.rmSync(rt.pidFile, { force: true });
     return {
       ok: true,
@@ -1125,6 +1213,13 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   const legacyTasks = checkLegacyTasks();
   const adapters = checkWinAdapters();
   const sysproxy = skipSysProxy ? { supported: false, skipped: true } : querySysProxy();
+  const winProcState = (!rt.isSandbox && process.platform === 'win32')
+    ? inspectWinProcessState()
+    : { hinetManagerProcs: [], hinetDesktopCount: 0 };
+  const processCounts = {
+    hinetManager: winProcState.hinetManagerProcs.length,
+    hinetDesktop: winProcState.hinetDesktopCount
+  };
 
   const issues = [];
   if (!binExists) issues.push('missing_binary');
@@ -1143,6 +1238,12 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   if (!rt.isSandbox && !skipSysProxy && sysproxy.supported && rulesCfg?.takeover_mode === 'system_proxy' && !sysproxy.enabled) {
     issues.push('sysproxy_disabled');
   }
+  if (!rt.isSandbox && process.platform === 'win32') {
+    const extraOrphans = countExtraNonSandboxHinetProcs(winProcState.hinetManagerProcs);
+    if (extraOrphans > 0) {
+      issues.push(`orphan_hinet_processes:${extraOrphans}`);
+    }
+  }
 
   return {
     ok: issues.length === 0,
@@ -1153,6 +1254,7 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
     issues,
     running: status.running,
     pid: status.pid,
+    processCounts,
     gsudo: process.platform === 'win32' ? { available: Boolean(gsudoPath), path: gsudoPath } : { skipped: true },
     sysproxy,
     ports,

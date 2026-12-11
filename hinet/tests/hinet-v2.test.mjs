@@ -14,8 +14,10 @@ import {
 } from '../gen-config.mjs';
 import {
   cmdDesktop,
+  countExtraNonSandboxHinetProcs,
   createSnapshot,
   decideKernelStartAction,
+  filterOrphanPids,
   getDesktopSpawnOptions,
   getRuntimePaths,
   listSnapshots,
@@ -345,4 +347,20 @@ test('createDoctorCache caches within TTL, coalesces concurrent loads, and suppo
   const r5 = await cache.get(false);
   assert.equal(calls, 3);
   assert.deepEqual(r5, { ok: true, seq: 3 });
+});
+
+test('filterOrphanPids and countExtraNonSandboxHinetProcs protect live and sandbox listeners', () => {
+  const procs = [
+    { pid: 42080, listeningPorts: [19090, 17890] },
+    { pid: 1001, listeningPorts: [] },
+    { pid: 1002, listeningPorts: [] },
+    { pid: 2909, listeningPorts: [29090, 27890] }
+  ];
+
+  assert.deepEqual(filterOrphanPids(procs, [42080]), [1001, 1002]);
+  assert.deepEqual(filterOrphanPids(procs, []), [1001, 1002, 42080]);
+  assert.equal(countExtraNonSandboxHinetProcs(procs), 2);
+  assert.equal(countExtraNonSandboxHinetProcs([procs[0], procs[3]]), 0);
+  assert.equal(countExtraNonSandboxHinetProcs([procs[0]]), 0);
+  assert.equal(countExtraNonSandboxHinetProcs([]), 0);
 });
