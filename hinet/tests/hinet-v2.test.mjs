@@ -26,6 +26,7 @@ import {
 } from '../hinet-ctl.mjs';
 import { createDoctorCache, startHubServer } from '../hub-server.mjs';
 import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
+import { evaluateOfflineCases, loadRoutingCases } from '../verify-routing-cases.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -405,4 +406,28 @@ test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn lo
   assert.equal(sim.outboundGroup, '🏢 办公内网');
   assert.equal(sim.normalizedTarget, 'hisense.feishu.cn');
   assert.equal(sim.matchedRule, 'DOMAIN-SUFFIX,feishu.cn,🏢 办公内网');
+});
+
+test('P2 :10820 and P5 loopback alignment plus full 76-case routing-cases.yaml offline suite', () => {
+  const repoRulesPath = path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml');
+  const rulesCfg = loadRulesFile(repoRulesPath);
+  const facts = { officeIf: '办公', publicIf: 'NET', officeDns: ['10.10.2.1'] };
+
+  for (const target of ['http://127.0.0.1:19091/', 'http://localhost:8765/mcp', 'https://cb.localhost.sso360.cn:8443/']) {
+    const r = simulateTraffic(rulesCfg, facts, { target, inPort: 10820 });
+    assert.equal(r.layer, 'P2');
+    assert.equal(r.outboundGroup, '🔁 本机回环');
+    assert.equal(r.effectiveInterface, 'lo');
+  }
+
+  const p5Loop = simulateTraffic(rulesCfg, facts, { target: 'https://cb.localhost.sso360.cn/callback' });
+  assert.equal(p5Loop.layer, 'P5');
+  assert.equal(p5Loop.outboundGroup, '🔁 本机回环');
+  assert.equal(p5Loop.effectiveInterface, 'lo');
+
+  const doc = loadRoutingCases(path.join(REPO_ROOT, 'hinet', 'tests', 'routing-cases.yaml'));
+  const report = evaluateOfflineCases({ cases: doc.cases, rulesCfg, facts });
+  assert.ok(report.total >= 60, `expected >= 60 cases, got ${report.total}`);
+  assert.equal(report.failed, 0);
+  assert.equal(report.ok, true);
 });

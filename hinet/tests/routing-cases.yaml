@@ -1,0 +1,895 @@
+schema_version: 1
+profile_mode: company_direct
+takeover_mode: tun
+categories:
+  - office_domain
+  - office_ip
+  - feishu_domain
+  - app_listener
+  - process_rule
+  - loopback_lan
+  - ncsi
+  - cn_direct
+  - overseas_ai_vps
+
+cases:
+  # 1. office_domain (15)
+  - id: office-tvjira
+    category: office_domain
+    desc: 海信 TV Jira 工单系统
+    target: http://tvjira.hisense.com/browse/MT9655JPU96-7496
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: bypass_tun_ip
+      expectDnsPattern: "^10\\."
+      expectHttpCodes: [200, 302]
+
+  - id: office-mail
+    category: office_domain
+    desc: 海信 Coremail 邮箱
+    target: https://mail.hisense.com/coremail/XT/index.jsp
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: bypass_tun_ip
+      probeTarget: https://mail.hisense.com/
+      expectDnsPattern: "^172\\.16\\."
+      expectHttpCodes: [200, 302]
+
+  - id: office-himail
+    category: office_domain
+    desc: 海信 HiMail
+    target: https://himail.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-sso
+    category: office_domain
+    desc: 海信统一认证 SSO
+    target: https://sso.hisense.com/esc-sso/login
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-higpt
+    category: office_domain
+    desc: 海信 HiGPT
+    target: https://higpt-new.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-dmtci
+    category: office_domain
+    desc: 海信 DMTCI
+    target: http://dmtci.hisense.com:8080/login
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-hipms
+    category: office_domain
+    desc: 海信 HiPMS
+    target: https://hipms.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-mbr
+    category: office_domain
+    desc: 海信 MBR 系统
+    target: https://mbr.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-dmtyfkp
+    category: office_domain
+    desc: 海信 DMTYFKP
+    target: http://dmtyfkp.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-jiratask
+    category: office_domain
+    desc: 海信 JiraTask
+    target: http://jiratask.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-hedu
+    category: office_domain
+    desc: 海信学堂 web-hedu
+    target: https://web-hedu.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-hedu-mobi
+    category: office_domain
+    desc: 海信学堂移动端 API
+    target: https://api-hedu-mobi.hisense.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-ad
+    category: office_domain
+    desc: 海信 AD 域
+    target: hisense.ad
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-hmct
+    category: office_domain
+    desc: HMCT 门户
+    target: https://portal.hmct.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: office-sso360
+    category: office_domain
+    desc: SSO360 认证域
+    target: https://auth.sso360.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: dns_only
+      expectDnsPattern: "^\\d+\\.\\d+\\.\\d+\\.\\d+$"
+
+  # 2. office_ip (6)
+  - id: ip-office-10-205
+    category: office_ip
+    desc: 办公内网 10.18.205.17
+    target: 10.18.205.17
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+
+  - id: ip-office-10-209
+    category: office_ip
+    desc: 办公内网 10.18.203.209:8080
+    target: http://10.18.203.209:8080
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+
+  - id: ip-office-10-58
+    category: office_ip
+    desc: 办公内网 10.18.203.58:8000
+    target: http://10.18.203.58:8000
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: bypass_tun_ip
+      expectHttpCodes: [200, 302]
+
+  - id: ip-office-10-122
+    category: office_ip
+    desc: 办公内网 10.18.203.122:8081
+    target: http://10.18.203.122:8081
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+
+  - id: ip-office-172-205
+    category: office_ip
+    desc: 办公内网 172.16.7.205
+    target: 172.16.7.205
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+
+  - id: ip-office-172-200
+    category: office_ip
+    desc: 办公内网 172.16.41.200
+    target: 172.16.41.200
+    expect:
+      layer: P1
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: public
+
+  # 3. feishu_domain (10)
+  - id: feishu-hisense-sheet
+    category: feishu_domain
+    desc: 海信飞书文档 URL
+    target: https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🏢 办公内网
+      expectHttpCodes: [200, 302]
+
+  - id: feishu-open
+    category: feishu_domain
+    desc: 飞书开放平台
+    target: https://open.feishu.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-accounts
+    category: feishu_domain
+    desc: 飞书账号登录
+    target: https://accounts.feishu.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-internal-api
+    category: feishu_domain
+    desc: 飞书内部 API
+    target: https://internal-api-lark-api.feishu.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-ccm-frontier
+    category: feishu_domain
+    desc: 飞书云文档 Frontier
+    target: https://ccm-frontier.feishu.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-cdn-sdk
+    category: feishu_domain
+    desc: 飞书静态资源 CDN
+    target: https://lf-package-sg.feishucdn.com/obj/feishu-static/lark/passport/qrcode/LarkSSOSDKWebMicro-1.0.3.js
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-byteimg
+    category: feishu_domain
+    desc: 飞书图片 CDN byteimg
+    target: https://p3-lark-brand-image.byteimg.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-ibytedapm
+    category: feishu_domain
+    desc: 字节 APM 上报域
+    target: https://lf3-short.ibytedapm.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: feishu-feelgood
+    category: feishu_domain
+    desc: 飞书问卷 feelgood
+    target: https://api.feelgood.cn/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🏢 办公内网
+      expectHttpCodes: [200, 404]
+
+  - id: feishu-doubao
+    category: feishu_domain
+    desc: 豆包办公关联域
+    target: https://www.doubao.com/
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  # 4. app_listener (7)
+  - id: listener-10820-feishu
+    category: app_listener
+    desc: 10820 专口访问飞书
+    target: https://hisense.feishu.cn/
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: proxy_10820
+      expectOutboundLog: 🏢 办公内网
+      expectHttpCodes: [200, 302]
+
+  - id: listener-10820-tvjira
+    category: app_listener
+    desc: 10820 专口访问 TV Jira
+    target: http://tvjira.hisense.com/login.jsp
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+    liveProbe:
+      enabled: true
+      mode: proxy_10820
+      expectOutboundLog: 🏢 办公内网
+      expectHttpCodes: [200, 302]
+
+  - id: listener-10820-external
+    category: app_listener
+    desc: 10820 专口访问未知外部域
+    target: https://unknown-feishu-ext.example.org/
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: listener-10820-loopback-ip
+    category: app_listener
+    desc: 10820 专口访问本机 Hub 127.0.0.1
+    target: http://127.0.0.1:19091/
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🔁 本机回环
+      effectiveInterface: lo
+      dnsRole: public
+
+  - id: listener-10820-localhost
+    category: app_listener
+    desc: 10820 专口访问 localhost:8765
+    target: http://localhost:8765/mcp
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🔁 本机回环
+      effectiveInterface: lo
+      dnsRole: public
+
+  - id: listener-10820-localhost-sso360
+    category: app_listener
+    desc: 10820 专口访问 localhost.sso360.cn 回环回调
+    target: https://cb.localhost.sso360.cn:8443/
+    inPort: 10820
+    expect:
+      layer: P2
+      outboundGroup: 🔁 本机回环
+      effectiveInterface: lo
+      dnsRole: public
+
+  - id: listener-17820-office
+    category: app_listener
+    desc: 17820 office-mixed 专口
+    target: https://example.com/
+    inPort: 17820
+    expect:
+      layer: P2
+      outboundGroup: 🏢 办公出口
+      effectiveInterface: 办公
+      dnsRole: office
+
+  # 5. process_rule (10)
+  - id: proc-hichat30
+    category: process_rule
+    desc: HiChat3.0.exe 进程命中 P3 办公内网
+    target: https://thirdparty-webhook.example.org/
+    process: HiChat3.0.exe
+    expect:
+      layer: P3
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: proc-feishu
+    category: process_rule
+    desc: Feishu.exe 进程命中 P3 办公内网
+    target: https://thirdparty-webhook.example.org/
+    process: Feishu.exe
+    expect:
+      layer: P3
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: proc-lark
+    category: process_rule
+    desc: Lark.exe 进程命中 P3 办公内网
+    target: https://thirdparty-webhook.example.org/
+    process: Lark.exe
+    expect:
+      layer: P3
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: proc-msedge-feishu
+    category: process_rule
+    desc: msedge.exe 访问飞书走 P5 办公内网
+    target: https://hisense.feishu.cn/
+    process: msedge.exe
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: proc-msedge-github
+    category: process_rule
+    desc: msedge.exe 访问 GitHub 走 P6 海外代理
+    target: https://github.com/
+    process: msedge.exe
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: proc-msedge-baidu
+    category: process_rule
+    desc: msedge.exe 访问百度走 P5 国内直连
+    target: https://www.baidu.com/
+    process: msedge.exe
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: proc-orca
+    category: process_rule
+    desc: Orca.exe 登录域
+    target: login.onorca.dev
+    process: Orca.exe
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: proc-rustdesk
+    category: process_rule
+    desc: RustDesk.exe 中继域
+    target: light.52oranges.com:21116
+    process: RustDesk.exe
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: proc-imeservice
+    category: process_rule
+    desc: ImeService.exe 访问 zijieapi.com
+    target: log.zijieapi.com
+    process: ImeService.exe
+    expect:
+      layer: P5
+      outboundGroup: 🏢 办公内网
+      effectiveInterface: 办公
+      dnsRole: office
+
+  - id: proc-receiver
+    category: process_rule
+    desc: Receiver.exe 访问 citrix
+    target: ping.citrix.com
+    process: Receiver.exe
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  # 6. loopback_lan (8)
+  - id: loop-127-hub
+    category: loopback_lan
+    desc: 本机回环 127.0.0.1:19091
+    target: http://127.0.0.1:19091/
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+      offlineNote: TUN route_exclude_address 包含 127.0.0.0/8，P1 绕过虚拟网卡直连
+    liveProbe:
+      enabled: true
+      mode: bypass_tun_ip
+      expectHttpCodes: [200]
+
+  - id: loop-127-ctl
+    category: loopback_lan
+    desc: 本机回环 127.0.0.1:19090/ui/
+    target: http://127.0.0.1:19090/ui/
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+      offlineNote: TUN route_exclude_address 包含 127.0.0.0/8，P1 绕过虚拟网卡直连
+
+  - id: loop-localhost-mcp
+    category: loopback_lan
+    desc: localhost 本机回环域名
+    target: http://localhost:8765/mcp
+    expect:
+      layer: P5
+      outboundGroup: 🔁 本机回环
+      effectiveInterface: lo
+      dnsRole: public
+
+  - id: loop-localhost-sso360
+    category: loopback_lan
+    desc: localhost.sso360.cn 本机回环子域
+    target: https://cb.localhost.sso360.cn/callback
+    expect:
+      layer: P5
+      outboundGroup: 🔁 本机回环
+      effectiveInterface: lo
+      dnsRole: public
+
+  - id: lan-192-3-1
+    category: loopback_lan
+    desc: 局域网网关 192.168.3.1
+    target: http://192.168.3.1/
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: lan-192-0-1
+    category: loopback_lan
+    desc: 局域网 192.168.0.1
+    target: http://192.168.0.1/
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: lan-192-101-54
+    category: loopback_lan
+    desc: 局域网设备 192.168.101.54:8080
+    target: http://192.168.101.54:8080
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: lan-cgnat-100-64
+    category: loopback_lan
+    desc: CGNAT 排除段 100.64.1.5
+    target: 100.64.1.5
+    expect:
+      layer: P1
+      outboundGroup: 🏠 本地局域网
+      effectiveInterface: NET
+      dnsRole: public
+
+  # 7. ncsi (2)
+  - id: ncsi-msftconnecttest
+    category: ncsi
+    desc: 微软 NCSI connecttest
+    target: http://www.msftconnecttest.com/connecttest.txt
+    expect:
+      layer: P4
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+      sniffSkipped: true
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200]
+
+  - id: ncsi-msftncsi
+    category: ncsi
+    desc: 微软 NCSI ncsi.txt
+    target: http://www.msftncsi.com/ncsi.txt
+    expect:
+      layer: P4
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+      sniffSkipped: true
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200]
+
+  # 8. cn_direct (8)
+  - id: cn-baidu
+    category: cn_direct
+    desc: 国内百度首页
+    target: https://www.baidu.com/
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200]
+
+  - id: cn-aliyun-mirrors
+    category: cn_direct
+    desc: 阿里云镜像站
+    target: https://mirrors.aliyun.com/
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200, 301, 302]
+
+  - id: cn-bing
+    category: cn_direct
+    desc: 国内版 Bing
+    target: https://cn.bing.com/
+    expect:
+      layer: P6
+      outboundGroup: 🌐 互联网直连
+      offlineOutboundGroup: 🚀 海外代理
+      offlineNote: 依赖二进制 cn-domain.mrs，真机 --live 验证应为 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200, 301, 302]
+
+  - id: cn-qq-dldir
+    category: cn_direct
+    desc: 腾讯下载域
+    target: https://dldir1.qq.com/
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: cn-2oranges
+    category: cn_direct
+    desc: 国内 .cn 域名 bwh1.2oranges.cn
+    target: https://bwh1.2oranges.cn:8448
+    expect:
+      layer: P5
+      outboundGroup: 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: cn-ipip
+    category: cn_direct
+    desc: 国内 IP 查询 myip.ipip.net
+    target: https://myip.ipip.net/
+    expect:
+      layer: P6
+      outboundGroup: 🌐 互联网直连
+      offlineOutboundGroup: 🚀 海外代理
+      offlineNote: 依赖二进制 cn-domain.mrs，真机 --live 验证应为 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200]
+
+  - id: cn-mediatek-eservice
+    category: cn_direct
+    desc: 联发科 eService
+    target: https://eservice.mediatek.com/
+    expect:
+      layer: P6
+      outboundGroup: 🌐 互联网直连
+      offlineOutboundGroup: 🚀 海外代理
+      offlineNote: 依赖二进制 cn-domain.mrs，真机 --live 验证应为 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: cn-b3logfile
+    category: cn_direct
+    desc: 思源同步 b3logfile.com
+    target: https://siyuan-sync.b3logfile.com/
+    expect:
+      layer: P6
+      outboundGroup: 🌐 互联网直连
+      offlineOutboundGroup: 🚀 海外代理
+      offlineNote: 依赖二进制 cn-domain.mrs，真机 --live 验证应为 🌐 互联网直连
+      effectiveInterface: NET
+      dnsRole: public
+
+  # 9. overseas_ai_vps (10)
+  - id: overseas-chatgpt
+    category: overseas_ai_vps
+    desc: ChatGPT Web
+    target: https://chatgpt.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-anthropic
+    category: overseas_ai_vps
+    desc: Anthropic API
+    target: https://api.anthropic.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-cloudcode
+    category: overseas_ai_vps
+    desc: Google Cloud Code PA
+    target: https://daily-cloudcode-pa.googleapis.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-antigravity
+    category: overseas_ai_vps
+    desc: Antigravity Google
+    target: https://antigravity.google/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-github
+    category: overseas_ai_vps
+    desc: GitHub 主站
+    target: https://github.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: proxy_17890
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302]
+
+  - id: overseas-github-api
+    category: overseas_ai_vps
+    desc: GitHub API
+    target: https://api.github.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200]
+
+  - id: overseas-oracle
+    category: overseas_ai_vps
+    desc: Oracle Cloud
+    target: https://cloud.oracle.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-linuxdo
+    category: overseas_ai_vps
+    desc: LINUX DO 论坛
+    target: https://linux.do/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-cpa
+    category: overseas_ai_vps
+    desc: CPA 52oranges
+    target: https://cpa.52oranges.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
+
+  - id: overseas-kiro
+    category: overseas_ai_vps
+    desc: Kiro 52oranges
+    target: https://kiro.52oranges.com/
+    expect:
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public

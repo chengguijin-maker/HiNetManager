@@ -844,6 +844,16 @@ function matchDomainSuffix(host, suffix) {
   return h === s || h.endsWith(`.${s}`);
 }
 
+function isLoopbackTarget(target, isDomain, isIp) {
+  if (isDomain && (matchDomainSuffix(target, 'localhost') || matchDomainSuffix(target, 'localhost.sso360.cn'))) {
+    return true;
+  }
+  if (isIp && (matchIpv4Cidr(target, '127.0.0.0/8') || target === '::1')) {
+    return true;
+  }
+  return false;
+}
+
 export function extractSimulateTarget(raw) {
   const text = String(raw || '').trim();
   if (!text) return '';
@@ -891,8 +901,8 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
     || (isDomain && NCSI_DOMAINS.some((d) => matchDomainSuffix(target, d)));
 
   const evaluate = () => {
-    // P1: TUN 路由排除段
-  if (rulesCfg.takeover_mode === 'tun' && isIp) {
+    // P1: TUN 路由排除段（仅无指定入站端口时走 TUN）
+  if (!inPort && rulesCfg.takeover_mode === 'tun' && isIp) {
     for (const cidr of rulesCfg.tun?.route_exclude_address || []) {
       if (matchIpv4Cidr(target, cidr)) {
         return {
@@ -910,19 +920,30 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
 
   // P2: 入口应用专道
   if (inPort) {
-    if (inPort === 17820) {
-      return {
-        layer: 'P2',
-        matchedRule: `LISTENER,office-mixed:${inPort}`,
-        outboundGroup: '🏢 办公出口',
-        effectiveInterface: facts.officeIf,
-        dnsUpstream: officeDns,
-        sniffSkipped,
-        explanation: `命中 P2 入口专道 :${inPort} (office-mixed)，经 sub-rule 路由至 🏢 办公出口。`
-      };
-    }
-    const app = (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
-    if (app) {
+    const app = inPort === 17820 ? null : (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
+    if (inPort === 17820 || app) {
+      if (isLoopbackTarget(target, isDomain, isIp)) {
+        return {
+          layer: 'P2',
+          matchedRule: 'SUB-RULE,LOCALHOST/127.0.0.0/8,🔁 本机回环',
+          outboundGroup: '🔁 本机回环',
+          effectiveInterface: 'lo',
+          dnsUpstream: publicDns,
+          sniffSkipped,
+          explanation: `命中 P2 入口专道 :${inPort} sub-rule 本机回环规则。`
+        };
+      }
+      if (inPort === 17820) {
+        return {
+          layer: 'P2',
+          matchedRule: `LISTENER,office-mixed:${inPort}`,
+          outboundGroup: '🏢 办公出口',
+          effectiveInterface: facts.officeIf,
+          dnsUpstream: officeDns,
+          sniffSkipped,
+          explanation: `命中 P2 入口专道 :${inPort} (office-mixed)，经 sub-rule 路由至 🏢 办公出口。`
+        };
+      }
       return {
         layer: 'P2',
         matchedRule: `LISTENER,${app.name}:${inPort}`,
@@ -995,7 +1016,7 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
   }
 
   // P5: 内网域 / 办公与飞书域 / QUIC / GFW / CN
-  if ((isDomain && matchDomainSuffix(target, 'localhost')) || (isIp && matchIpv4Cidr(target, '127.0.0.0/8'))) {
+  if (isLoopbackTarget(target, isDomain, isIp)) {
     return {
       layer: 'P5',
       matchedRule: 'LOCALHOST/127.0.0.0/8,🔁 本机回环',
