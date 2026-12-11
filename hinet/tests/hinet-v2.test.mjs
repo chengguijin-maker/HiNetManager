@@ -393,6 +393,8 @@ test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn lo
   assert.ok(cfg['sub-rules']['app-office-feishu-10820'].includes(loopbackRule));
   assert.ok(cfg.rules.includes('PROCESS-NAME,HiChat3.0.exe,🏢 办公内网'));
   assert.ok(cfg.rules.includes('DOMAIN-SUFFIX,feelgood.cn,🏢 办公内网'));
+  assert.equal(cfg.rules.includes('DOMAIN-SUFFIX,doubao.com,🏢 办公内网'), false);
+  assert.ok(cfg.rules.includes('DOMAIN-SUFFIX,52oranges.com,🌐 互联网直连'));
 
   assert.equal(extractSimulateTarget('https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned'), 'hisense.feishu.cn');
   assert.equal(extractSimulateTarget('hisense.feishu.cn:443/sheets/abc?x=1'), 'hisense.feishu.cn');

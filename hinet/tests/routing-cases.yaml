@@ -345,10 +345,10 @@ cases:
       expectOutboundLog: 🏢 办公内网
       expectHttpCodes: [200, 404]
 
-  - id: feishu-doubao
+  - id: feishu-approval
     category: feishu_domain
-    desc: 豆包办公关联域
-    target: https://www.doubao.com/
+    desc: 飞书审批域
+    target: https://approval.feishu.cn/
     expect:
       layer: P5
       outboundGroup: 🏢 办公内网
@@ -527,8 +527,8 @@ cases:
     target: light.52oranges.com:21116
     process: RustDesk.exe
     expect:
-      layer: P6
-      outboundGroup: 🚀 海外代理
+      layer: P4
+      outboundGroup: 🌐 互联网直连
       effectiveInterface: NET
       dnsRole: public
 
@@ -783,6 +783,23 @@ cases:
       effectiveInterface: NET
       dnsRole: public
 
+  - id: cn-doubao
+    category: cn_direct
+    desc: 豆包消费级域
+    target: https://www.doubao.com/
+    expect:
+      layer: P6
+      outboundGroup: 🌐 互联网直连
+      offlineOutboundGroup: 🚀 海外代理
+      offlineNote: 非飞书消费级域，已移出办公网，真机经 cn-domain.mrs 走 NET 直连
+      effectiveInterface: NET
+      dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200, 301, 302]
+
   # 9. overseas_ai_vps (10)
   - id: overseas-chatgpt
     category: overseas_ai_vps
@@ -879,17 +896,22 @@ cases:
     desc: CPA 52oranges
     target: https://cpa.52oranges.com/
     expect:
-      layer: P6
-      outboundGroup: 🚀 海外代理
+      layer: P4
+      outboundGroup: 🌐 互联网直连
       effectiveInterface: NET
       dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectOutboundLog: 🌐 互联网直连
+      expectHttpCodes: [200, 301, 302, 401, 403, 404]
 
   - id: overseas-kiro
     category: overseas_ai_vps
     desc: Kiro 52oranges
     target: https://kiro.52oranges.com/
     expect:
-      layer: P6
-      outboundGroup: 🚀 海外代理
+      layer: P4
+      outboundGroup: 🌐 互联网直连
       effectiveInterface: NET
       dnsRole: public

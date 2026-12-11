@@ -96,18 +96,14 @@ feishu_domains:
   - bytedance.com
   - bytedanceapi.com
   - zijieapi.com
-  - doubao.com
-  - volccdn.com
-  - volces.com
-  - snssdk.com
-  - pstatp.com
   - bytetos.com
   - bytegoofy.com
   - ibytedapm.com
 
 # P4 自定义特调区 (支持域名如 example.com 或网段如 198.51.100.0/24)
 custom:
-  direct: []
+  direct:
+    - 52oranges.com
   proxy: []
   office: []
 
