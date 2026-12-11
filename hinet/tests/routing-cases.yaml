@@ -890,6 +890,12 @@ cases:
       outboundGroup: 🚀 海外代理
       effectiveInterface: NET
       dnsRole: public
+    liveProbe:
+      enabled: true
+      mode: tun
+      expectDnsPattern: "^(104\\.20\\.|172\\.66\\.)"
+      expectOutboundLog: 🚀 海外代理
+      expectHttpCodes: [200, 301, 302, 403]
 
   - id: overseas-cpa
     category: overseas_ai_vps

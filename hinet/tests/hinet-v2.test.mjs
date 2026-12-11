@@ -381,7 +381,11 @@ test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn lo
   ]);
   const { cfg } = await generateConfig(opts);
 
-  assert.equal(cfg.dns['direct-nameserver-follow-policy'], true);
+  assert.equal(cfg.dns['direct-nameserver'], undefined);
+  assert.equal(cfg.dns['direct-nameserver-follow-policy'], undefined);
+  assert.ok(Array.isArray(cfg.dns.fallback) && cfg.dns.fallback.length >= 2);
+  assert.ok(cfg.dns['nameserver-policy']['+.feishu.cn']);
+  assert.ok(cfg.dns['nameserver-policy']['+.hisense.com']);
 
   const loopbackRule = 'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环';
   const idxLoopback = cfg.rules.indexOf(loopbackRule);

@@ -799,8 +799,7 @@ function buildConfig(opts, facts, rulesCfg, proxyProviders) {
       listen: effectiveDnsListen,
       'default-nameserver': publicDnsEntries,
       'proxy-server-nameserver': publicDnsEntries,
-      'direct-nameserver': publicDnsEntries,
-      'direct-nameserver-follow-policy': true,
+      // 不显式配置 direct-nameserver：mihomo hub/executor/executor.go 会将 DirectHostResolver 自动复用为主 Resolver（含 nameserver-policy 与 fallback DoH，防 type: direct 出站查海外域被污染），且 fallback 与 proxy-server-nameserver 仍用 publicDnsEntries/literal IP 不会环路
       nameserver: publicDnsEntries,
       fallback: proxyDnsEntries,
       'fallback-filter': {
