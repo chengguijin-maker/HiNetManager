@@ -11,7 +11,8 @@ external-controller: 127.0.0.1:19090
 external-ui: ./ui
 secret: ""
 geodata-mode: true
-find-process-mode: strict
+# 无 bypass_processes/office_processes 时自动生成 off，按需配置进程白名单时切为 strict
+find-process-mode: off
 
 sniffer:
   enable: true
@@ -41,6 +42,7 @@ tun:
   auto-route: true
   auto-detect-interface: false
   strict-route: false
+  disable-icmp-forwarding: true
   dns-hijack:
     - any:53
   route-exclude-address:
@@ -139,7 +141,7 @@ proxy-groups:
       - 🌐 互联网直连
 
 rules:
-  - PROCESS-NAME,Feishu.exe,🏢 办公内网
+  # - PROCESS-NAME,Feishu.exe,🏢 办公内网
   - DOMAIN-SUFFIX,msftconnecttest.com,🌐 互联网直连
   - DOMAIN,localhost,🔁 本机回环
   - IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve

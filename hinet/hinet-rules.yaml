@@ -54,6 +54,8 @@ tun:
   auto_route: true
   auto_detect_interface: false
   strict_route: false
+  # 禁用 TUN Raw ICMP 转发，防止未绑网卡时 ICMP 出站回灌 Meta TUN 引发自环风暴（私网 Ping 仍经 route_exclude_address 直连）
+  disable_icmp_forwarding: true
   dns_hijack:
     - "any:53"
   route_exclude_address:
@@ -68,12 +70,8 @@ tun:
 # P3 直连进程白名单 (强制走 🌐 互联网直连)
 bypass_processes: []
 
-# P3 办公内网进程 (强制走 🏢 办公内网)
-office_processes:
-  - Feishu.exe
-  - Lark.exe
-  - HiChat.exe
-  - HiChat3.0.exe
+# P3 办公内网进程（默认置空：海信/飞书域名与私网段已由 P1/P5 完整覆盖，置空时自动关闭 find-process-mode 避免跨 WSL2 进程表遍历与误导客户端 OCSP/NTP）
+office_processes: []
 
 office_domains:
   - hisense.com

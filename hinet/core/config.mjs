@@ -161,6 +161,7 @@ export function loadRulesFile(rulesPath) {
     tun: {
       enable: takeoverMode === 'tun', stack: String(parsed.tun?.stack || 'gvisor'), mtu: Number(parsed.tun?.mtu) || 1400, gso: Boolean(parsed.tun?.gso),
       auto_route: parsed.tun?.auto_route !== false, auto_detect_interface: Boolean(parsed.tun?.auto_detect_interface), strict_route: Boolean(parsed.tun?.strict_route),
+      disable_icmp_forwarding: parsed.tun?.disable_icmp_forwarding !== false,
       dns_hijack: Array.isArray(parsed.tun?.dns_hijack) ? parsed.tun.dns_hijack.map(String) : ['any:53'],
       route_exclude_address: [...new Set([...rawExcludes.map(String), '224.0.0.0/4', '255.255.255.255/32'])],
     },
@@ -309,7 +310,9 @@ function buildIngressSection(opts, rulesCfg) {
       enable: opts.forceDisableTun ? false : (rulesCfg.takeover_mode === 'tun'),
       stack: rulesCfg.tun.stack, mtu: rulesCfg.tun.mtu, gso: rulesCfg.tun.gso,
       'auto-route': rulesCfg.tun.auto_route, 'auto-detect-interface': rulesCfg.tun.auto_detect_interface,
-      'strict-route': rulesCfg.tun.strict_route, 'dns-hijack': rulesCfg.tun.dns_hijack,
+      'strict-route': rulesCfg.tun.strict_route,
+      'disable-icmp-forwarding': rulesCfg.tun.disable_icmp_forwarding,
+      'dns-hijack': rulesCfg.tun.dns_hijack,
       'route-exclude-address': rulesCfg.tun.route_exclude_address,
     },
     listeners, subRules,
@@ -496,11 +499,12 @@ export async function generateConfig(opts) {
   const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen);
   const eg = buildEgressSection(facts, rulesCfg, proxyProviders);
 
+  const hasProcessRules = (rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0;
   const cfg = {
     'mixed-port': ing.mixedPort, 'allow-lan': ing.allowLan, 'bind-address': ing.allowLan ? '*' : '127.0.0.1',
     mode: 'rule', 'log-level': 'info', ipv6: false, 'unified-delay': true, 'tcp-concurrent': true,
     'external-controller': ing.ctlAddr, 'external-ui': opts.uiDir, secret: opts.secret,
-    'geodata-mode': true, 'find-process-mode': 'strict',
+    'geodata-mode': true, 'find-process-mode': hasProcessRules ? 'strict' : 'off',
     sniffer: rd.sniffer, tun: ing.tun, listeners: ing.listeners, 'sub-rules': ing.subRules, dns: rd.dns,
     ...(hasProviders ? { 'proxy-providers': proxyProviders } : {}),
     'rule-providers': rd.ruleProviders, proxies: eg.proxies, 'proxy-groups': eg.proxyGroups, rules: rd.rules,

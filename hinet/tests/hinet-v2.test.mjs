@@ -105,6 +105,7 @@ test('simulateTraffic evaluates P1 through P6 priorities accurately', () => {
   rulesCfg.profile_mode = 'cn_anti_gfw';
   rulesCfg.block_quic_on_proxy = true;
   rulesCfg.bypass_processes = ['Code.exe'];
+  rulesCfg.office_processes = ['Feishu.exe'];
   rulesCfg.custom.proxy = ['example-proxy.com'];
   const facts = { officeIf: '办公', publicIf: 'NET', officeDns: ['172.16.41.200'] };
 
@@ -376,10 +377,11 @@ test('filterOrphanPids and countExtraNonSandboxHinetProcs protect live and sandb
   assert.equal(countExtraNonSandboxHinetProcs([]), 0);
 });
 
-test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn loopback, HiChat3.0/feelgood, and URL simulateTarget', async () => {
+test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn loopback, on-demand find-process-mode, and URL simulateTarget', async () => {
   const repoRulesPath = path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml');
   const rulesCfg = loadRulesFile(repoRulesPath);
-  assert.ok(rulesCfg.office_processes.includes('HiChat3.0.exe'));
+  assert.deepEqual(rulesCfg.office_processes, []);
+  assert.equal(rulesCfg.tun.disable_icmp_forwarding, true);
   assert.ok(rulesCfg.feishu_domains.includes('feelgood.cn'));
 
   const opts = parseGenArgs([
@@ -390,6 +392,8 @@ test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn lo
   ]);
   const { cfg } = await generateConfig(opts);
 
+  assert.equal(cfg['find-process-mode'], 'off');
+  assert.equal(cfg.tun['disable-icmp-forwarding'], true);
   assert.equal(cfg.dns['direct-nameserver'], undefined);
   assert.equal(cfg.dns['direct-nameserver-follow-policy'], undefined);
   assert.ok(Array.isArray(cfg.dns.fallback) && cfg.dns.fallback.length >= 2);
@@ -404,10 +408,23 @@ test('v3.0.3 regression: direct-nameserver-follow-policy, localhost.sso360.cn lo
 
   assert.ok(cfg['sub-rules']['office-subrule'].includes(loopbackRule));
   assert.ok(cfg['sub-rules']['app-office-feishu-10820'].includes(loopbackRule));
-  assert.ok(cfg.rules.includes('PROCESS-NAME,HiChat3.0.exe,🏢 办公内网'));
+  assert.equal(cfg.rules.some((r) => r.startsWith('PROCESS-NAME,')), false);
   assert.ok(cfg.rules.includes('DOMAIN-SUFFIX,feelgood.cn,🏢 办公内网'));
   assert.equal(cfg.rules.includes('DOMAIN-SUFFIX,doubao.com,🏢 办公内网'), false);
   assert.ok(cfg.rules.includes('DOMAIN-SUFFIX,52oranges.com,🌐 互联网直连'));
+
+  // 显式配置了进程规则时，自动开启 find-process-mode: strict
+  const tmpProcDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-proc-on-'));
+  try {
+    const procRulesPath = path.join(tmpProcDir, 'rules.yaml');
+    fs.writeFileSync(procRulesPath, 'office_processes:\n  - HiChat3.0.exe\ntun:\n  disable_icmp_forwarding: false\n', 'utf8');
+    const procGen = await generateConfig(parseGenArgs(['--platform', 'windows', '--rules', procRulesPath, '--skip-adapter-probe', '--no-sub']));
+    assert.equal(procGen.cfg['find-process-mode'], 'strict');
+    assert.equal(procGen.cfg.tun['disable-icmp-forwarding'], false);
+    assert.ok(procGen.cfg.rules.includes('PROCESS-NAME,HiChat3.0.exe,🏢 办公内网'));
+  } finally {
+    fs.rmSync(tmpProcDir, { recursive: true, force: true });
+  }
 
   assert.equal(extractSimulateTarget('https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned'), 'hisense.feishu.cn');
   assert.equal(extractSimulateTarget('hisense.feishu.cn:443/sheets/abc?x=1'), 'hisense.feishu.cn');

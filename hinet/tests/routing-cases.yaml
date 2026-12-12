@@ -461,40 +461,40 @@ cases:
   # 5. process_rule (10)
   - id: proc-hichat30
     category: process_rule
-    desc: HiChat3.0.exe 进程命中 P3 办公内网
+    desc: HiChat3.0.exe 访问非办公公网域名不再被进程规则误导进无外网办公网卡
     target: https://thirdparty-webhook.example.org/
     process: HiChat3.0.exe
     expect:
-      layer: P3
-      outboundGroup: 🏢 办公内网
-      effectiveInterface: 办公
-      dnsRole: office
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
 
   - id: proc-feishu
     category: process_rule
-    desc: Feishu.exe 进程命中 P3 办公内网
+    desc: Feishu.exe 访问非办公公网域名走公网出口（办公域由 P5 兜底）
     target: https://thirdparty-webhook.example.org/
     process: Feishu.exe
     expect:
-      layer: P3
-      outboundGroup: 🏢 办公内网
-      effectiveInterface: 办公
-      dnsRole: office
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
     liveProbe:
-      enabled: true
+      enabled: false
       mode: process_sample
       processNames: [Feishu.exe, HiChat3.0.exe, Lark.exe]
 
   - id: proc-lark
     category: process_rule
-    desc: Lark.exe 进程命中 P3 办公内网
+    desc: Lark.exe 访问非办公公网域名走公网出口（办公域由 P5 兜底）
     target: https://thirdparty-webhook.example.org/
     process: Lark.exe
     expect:
-      layer: P3
-      outboundGroup: 🏢 办公内网
-      effectiveInterface: 办公
-      dnsRole: office
+      layer: P6
+      outboundGroup: 🚀 海外代理
+      effectiveInterface: NET
+      dnsRole: public
 
   - id: proc-msedge-feishu
     category: process_rule
