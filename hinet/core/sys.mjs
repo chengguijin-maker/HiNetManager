@@ -1,0 +1,188 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { querySysProxy } from '../sysproxy.mjs';
+
+const execFileProm = promisify(execFile);
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function execFileAsync(cmd, args = [], opts = {}) {
+  try {
+    const res = await execFileProm(cmd, args, {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10000,
+      maxBuffer: 4 * 1024 * 1024,
+      ...opts,
+    });
+    return { ok: true, code: 0, stdout: String(res.stdout || ''), stderr: String(res.stderr || '') };
+  } catch (err) {
+    return {
+      ok: false,
+      code: Number.isInteger(err?.code) ? err.code : 1,
+      stdout: String(err?.stdout || ''),
+      stderr: String(err?.stderr || err?.message || ''),
+    };
+  }
+}
+
+export function probeTcpPort(port, host = '127.0.0.1', timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const s = net.createConnection({ host, port: Number(port) });
+    let done = false;
+    const end = (up) => {
+      if (done) return;
+      done = true;
+      s.destroy();
+      resolve(up);
+    };
+    s.setTimeout(timeoutMs, () => end(false));
+    s.on('connect', () => end(true));
+    s.on('error', () => end(false));
+  });
+}
+
+export function inspectFileFreshness(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { exists: false, size: 0, mtimeMs: null, ageDays: null };
+  }
+  const st = fs.statSync(filePath);
+  const ageDays = Number(((Date.now() - st.mtimeMs) / 86400000).toFixed(2));
+  return { exists: true, size: st.size, mtimeMs: st.mtimeMs, ageDays };
+}
+
+export function resolveGsudoPath() {
+  if (process.platform !== 'win32') return null;
+  const candidates = [
+    process.env.GSUDO_PATH,
+    'C:\\Program Files\\gsudo\\Current\\sudo.exe',
+    'C:\\Program Files\\gsudo\\gsudo.exe',
+  ].filter(Boolean);
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
+
+export function isWinAdmin() {
+  if (process.platform !== 'win32') return false;
+  const r = spawnSync('net', ['session'], { stdio: 'ignore', windowsHide: true, timeout: 3000 });
+  return r.status === 0;
+}
+
+export function checkPidAliveWith(pid, killFn = (p, sig) => process.kill(p, sig)) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try { killFn(n, 0); return true; }
+  catch (err) { return err?.code === 'EPERM'; }
+}
+
+export const isPidAlive = (pid) => checkPidAliveWith(pid);
+
+export function filterOrphanPids(procs, keepPids = []) {
+  const keepSet = new Set((keepPids || []).map(Number).filter((p) => Number.isInteger(p) && p > 0));
+  const out = new Set();
+  for (const item of procs || []) {
+    const pid = typeof item === 'number' ? item : Number(item?.pid);
+    if (!Number.isInteger(pid) || pid <= 0 || keepSet.has(pid)) continue;
+    const ports = Array.isArray(item?.listeningPorts) ? item.listeningPorts.map(Number) : [];
+    if (ports.includes(29090)) continue;
+    out.add(pid);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+export function countExtraNonSandboxHinetProcs(procs) {
+  const nonSandbox = (procs || []).filter((p) => !(Array.isArray(p?.listeningPorts) ? p.listeningPorts.map(Number) : []).includes(29090));
+  return Math.max(0, nonSandbox.length - 1);
+}
+
+function buildWinBatchPs(officeIf, publicIf) {
+  const q = (s) => `'${String(s || '').replace(/'/g, "''")}'`;
+  return [
+    '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;',
+    '$l=@{};',
+    'Get-NetTCPConnection -State Listen -EA SilentlyContinue|ForEach-Object{$p=[int]$_.OwningProcess;if(-not $l.ContainsKey($p)){$l[$p]=@()};$l[$p]+=[int]$_.LocalPort};',
+    '$hm=@(Get-Process -Name "HiNetManager" -EA SilentlyContinue|ForEach-Object{$id=[int]$_.Id;[pscustomobject]@{pid=$id;listeningPorts=@($l[$id])}});',
+    '$hd=(Get-Process -Name "HiNetDesktop" -EA SilentlyContinue|Measure-Object).Count;',
+    '$ad=@{};Get-NetAdapter -EA SilentlyContinue|ForEach-Object{$ad[$_.Name]=[string]$_.Status};',
+    '$lt=@();foreach($t in @("\\mihomo-party","\\v2rayN","\\WSL-AgentExp-KeepAlive")){if(Get-ScheduledTask -TaskName ($t -replace "^\\\\","") -EA SilentlyContinue){$lt+=$t}};',
+    '$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);',
+    `[pscustomobject]@{hinetManagerProcs=$hm;hinetDesktopCount=[int]$hd;adapters=[pscustomobject]@{office=$ad[${q(officeIf)}];public=$ad[${q(publicIf)}];metaTun=$ad['Meta']};legacyTasks=$lt;isAdmin=[bool]$adm}|ConvertTo-Json -Depth 4 -Compress`,
+  ].join(' ');
+}
+
+function parseWinBatchJson(raw) {
+  const fallback = { hinetManagerProcs: [], hinetDesktopCount: 0, adapters: { office: null, public: null, metaTun: null }, legacyTasks: [], isAdmin: false };
+  try {
+    const d = JSON.parse(String(raw || '').trim() || '{}');
+    const hm = Array.isArray(d.hinetManagerProcs) ? d.hinetManagerProcs : (d.hinetManagerProcs ? [d.hinetManagerProcs] : []);
+    return {
+      hinetManagerProcs: hm.map((x) => ({
+        pid: Number(x.pid),
+        listeningPorts: Array.isArray(x.listeningPorts) ? x.listeningPorts.map(Number) : [],
+      })).filter((x) => Number.isInteger(x.pid) && x.pid > 0),
+      hinetDesktopCount: Number(d.hinetDesktopCount) || 0,
+      adapters: d.adapters || fallback.adapters,
+      legacyTasks: Array.isArray(d.legacyTasks) ? d.legacyTasks : [],
+      isAdmin: Boolean(d.isAdmin),
+    };
+  } catch { return fallback; }
+}
+
+export async function inspectWinBatchAsync({ officeIf = '办公', publicIf = 'NET' } = {}) {
+  if (process.platform !== 'win32') {
+    return parseWinBatchJson('{}');
+  }
+  const res = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs(officeIf, publicIf)], { timeout: 10000 });
+  return res.ok ? parseWinBatchJson(res.stdout) : parseWinBatchJson('{}');
+}
+
+export function listWinHiNetProcesses() {
+  if (process.platform !== 'win32') return [];
+  const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs('办公', 'NET')], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
+  return res.status === 0 ? parseWinBatchJson(res.stdout).hinetManagerProcs : [];
+}
+
+export function cleanupOrphanWinHiNetProcesses(keepPids = [], gsudoPath = resolveGsudoPath()) {
+  if (process.platform !== 'win32') return { ok: true, skipped: true, killed: [] };
+  const orphans = filterOrphanPids(listWinHiNetProcesses(), keepPids);
+  if (orphans.length === 0) return { ok: true, killed: [] };
+  const psCmd = `Stop-Process -Id ${orphans.join(',')} -Force -ErrorAction SilentlyContinue`;
+  const useSudo = !isWinAdmin() && Boolean(gsudoPath);
+  spawnSync(useSudo ? gsudoPath : 'powershell', useSudo ? ['powershell', '-NoProfile', '-Command', psCmd] : ['-NoProfile', '-Command', psCmd], {
+    encoding: 'utf8', windowsHide: true, timeout: 8000,
+  });
+  return { ok: true, killed: orphans };
+}
+
+export function killWinProcessTree(pid, gsudoPath = resolveGsudoPath()) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  const r = spawnSync('taskkill', ['/PID', String(n), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  if (r.status === 0 || !isPidAlive(n)) return true;
+  if (gsudoPath) {
+    const sr = spawnSync(gsudoPath, ['taskkill', '/PID', String(n), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    return sr.status === 0 || !isPidAlive(n);
+  }
+  return false;
+}
+
+export async function querySysProxyAsync() {
+  return querySysProxy();
+}
+
+export function findWinHiNetPid(ctlPort = 19090) {
+  if (process.platform !== 'win32') return null;
+  const portNum = Number(ctlPort) || 19090;
+  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
+  const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  const pid = Number((res.stdout || '').trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+export function resolveRuntimeDir(sub, envVar, winDefault, wslDefault) {
+  const v = process.env[envVar];
+  if (v && v.trim()) return path.join(v.trim(), sub);
+  return path.join(process.platform === 'win32' ? winDefault : wslDefault, sub);
+}

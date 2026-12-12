@@ -3,309 +3,189 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HiNet 全局中心控制台</title>
+  <title>HiNet 全局中心控制台 v4.0</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">HiNetManager</span>
-      <span class="badge" id="statusBadge">检测中...</span>
-      <span class="badge sandbox hidden" id="sandboxBadge">🧪 隔离开发沙箱 (无 TUN | 零干扰线上)</span>
-      <span class="meta" id="metaSummary">-</span>
-    </div>
-    <div class="controls">
-      <label>接管模式
-        <select id="takeoverMode">
-          <option value="tun">TUN 全局</option>
-          <option value="system_proxy">系统代理 (sysproxy)</option>
-          <option value="port_only">仅端口监听</option>
-        </select>
-      </label>
-      <label>分流场景
-        <select id="profileMode">
-          <option value="company_direct">公司办公直连 (company_direct)</option>
-          <option value="cn_anti_gfw">抗污染海外代理 (cn_anti_gfw)</option>
-        </select>
-      </label>
-      <button id="btnDryRun" class="btn secondary">两级 Dry-Run 校验</button>
-      <button id="btnApply" class="btn primary">安全应用并热重载</button>
-    </div>
-  </header>
-
-  <div class="status-strip" id="statusStrip">
-    <div class="capsules" id="nicCapsules"></div>
-    <div class="capsules" id="portCapsules"></div>
-  </div>
-
-  <div id="dirtyBanner" class="dirty-banner hidden">
-    <span>⚠️ 检测到未保存的配置修改，请先点击「两级 Dry-Run 校验」与「安全应用并热重载」。</span>
-    <button id="btnDiscardChanges" class="btn small secondary">放弃修改</button>
-  </div>
-
-  <div id="toast" class="toast hidden"></div>
-
-  <nav class="tabs">
-    <button class="tab active" data-tab="routing">全局分流与专道</button>
-    <button class="tab" data-tab="network">DNS 与内核网络</button>
-    <button class="tab" data-tab="subs">订阅与单链接</button>
-    <button class="tab" data-tab="simulator">诊断与全场景验收</button>
-    <button class="tab" data-tab="snapshots">快照与体检</button>
-    <button class="tab" data-tab="zashboard">实时面板 (Zashboard)</button>
-  </nav>
-
-  <main class="container">
-    <section id="tab-routing" class="panel active">
-      <div class="grid-2">
-        <div class="card">
-          <h3>基础开关</h3>
-          <label class="row"><input type="checkbox" id="chkAllowLan" /> 允许局域网共享 (allow-lan: true)</label>
-          <label class="row"><input type="checkbox" id="chkBlockQuic" /> 代理侧拦截 UDP 443 (QUIC 回落 TCP)</label>
-        </div>
-        <div class="card">
-          <h3>P2 入口应用专道 (app_listeners)</h3>
-          <div id="appListenersList" class="list"></div>
-          <div class="inline-form">
-            <input id="newListenerName" placeholder="名称 (如 office-10820)" />
-            <input id="newListenerPort" type="number" placeholder="端口" />
-            <select id="newListenerTarget">
-              <option value="🏢 办公内网">🏢 办公内网</option>
-              <option value="🌐 互联网直连">🌐 互联网直连</option>
-              <option value="🚀 海外代理">🚀 海外代理</option>
-              <option value="⚡ 自动测速">⚡ 自动测速</option>
-              <option value="🛡️ 故障转移">🛡️ 故障转移</option>
-              <option value="🏢 办公出口">🏢 办公出口</option>
-            </select>
-            <input id="newListenerRemark" placeholder="备注可选 (如 飞书专用)" />
-            <button id="btnAddListener" class="btn small">添加专道</button>
-          </div>
-        </div>
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-box">
+        <div class="logo-row"><span class="dot-live" id="dotLive"></span><b>HiNetManager</b></div>
+        <span class="badge" id="statusBadge">检测中...</span>
+        <div class="traffic-rate" id="trafficRate">↑ 0 B/s · ↓ 0 B/s</div>
       </div>
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="overview">① 总览 · 流量主线</button>
+        <button class="nav-item" data-view="ingress">② 入口 · 接管与性能</button>
+        <button class="nav-item" data-view="rules">③ 规则 · DNS 与分流</button>
+        <button class="nav-item" data-view="egress">④ 出口 · 节点与订阅</button>
+        <button class="nav-item" data-view="diagnose">⑤ 日志 · 诊断与快照 <span class="badge err hidden" id="errBadge">0</span></button>
+      </nav>
+    </aside>
 
-      <div class="grid-3">
-        <div class="card">
-          <h3>P3 直连进程白名单 (每行一个)</h3>
-          <textarea id="txtBypassProcs" rows="6" placeholder="例如: Code.exe"></textarea>
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="top-left">
+          <button class="btn small secondary mobile-only" id="btnToggleNav">☰</button>
+          <span class="badge sandbox hidden" id="sandboxBadge">🧪 隔离沙箱 (无 TUN)</span>
+          <span class="meta" id="modeSummary">-</span>
         </div>
-        <div class="card">
-          <h3>P3 办公内网进程 (每行一个)</h3>
-          <textarea id="txtOfficeProcs" rows="6"></textarea>
+        <div class="top-actions">
+          <button id="btnDryRun" class="btn secondary">预演校验 (Dry-Run)</button>
+          <button id="btnApply" class="btn primary">应用并热重载</button>
         </div>
-        <div class="card">
-          <h3>P4 自定义特调 (每行一个域名或 CIDR)</h3>
-          <label>直连 (direct)</label>
-          <textarea id="txtCustomDirect" rows="2"></textarea>
-          <label>代理 (proxy)</label>
-          <textarea id="txtCustomProxy" rows="2"></textarea>
-          <label>办公 (office)</label>
-          <textarea id="txtCustomOffice" rows="2"></textarea>
-        </div>
+      </header>
+
+      <div id="dirtyBanner" class="dirty-banner hidden">
+        <span>⚠️ 有未保存的配置修改，请先「预演校验」再「应用并热重载」。</span>
+        <button id="btnDiscardChanges" class="btn small secondary">放弃修改</button>
       </div>
+      <div id="stepsBar" class="steps-bar hidden"></div>
+      <div id="toast" class="toast hidden"></div>
 
-      <details class="card collapsible-card">
-        <summary>核心域名白名单（办公域 &amp; 飞书域） <span class="badge" id="officeDomainCount">0</span> <span class="badge" id="feishuDomainCount">0</span></summary>
-        <p class="hint">仅建议放行明确的企业办公域与飞书核心域，避免消费级外网域混入办公网卡。</p>
-        <div class="grid-2">
-          <div>
-            <label>办公内网域名 (office_domains，每行一个)</label>
-            <textarea id="txtOfficeDomains" rows="6"></textarea>
+      <main class="content">
+        <section id="view-overview" class="view active">
+          <div class="pipeline" id="pipelineDiagram"></div>
+          <div class="grid-2">
+            <div class="card"><h3>接管模式</h3><div id="overviewTakeoverCards" class="choice-grid"></div></div>
+            <div class="card"><h3>分流场景</h3><div id="overviewProfileCards" class="choice-grid"></div></div>
           </div>
-          <div>
-            <label>飞书/企业协同域名 (feishu_domains，每行一个)</label>
-            <textarea id="txtFeishuDomains" rows="6"></textarea>
+          <div class="card">
+            <div class="card-head"><h3>实时事件流 (最近 15 条)</h3><span class="meta" id="wsLogStatus">连接中...</span></div>
+            <div id="overviewLogs" class="log-box compact"></div>
           </div>
-        </div>
-      </details>
-    </section>
+        </section>
 
-    <section id="tab-network" class="panel">
-      <div class="grid-2">
-        <div class="card">
-          <h3>DNS 防投毒配置</h3>
-          <label>国内直连 DNS (public_nameservers，每行一个，至少保留 1 项)</label>
-          <textarea id="txtPublicDns" rows="3"></textarea>
-          <label>海外防污染 DoH (proxy_nameservers，每行一个，至少保留 1 项)</label>
-          <textarea id="txtProxyDns" rows="3"></textarea>
-          <div class="inline-form mt-8">
-            <label>增强模式
-              <select id="selEnhancedMode">
-                <option value="redir-host">redir-host</option>
-                <option value="fake-ip">fake-ip</option>
-              </select>
-            </label>
-            <label>DNS 监听地址 <input id="inpDnsListen" placeholder="127.0.0.1:15353" /></label>
+        <section id="view-ingress" class="view">
+          <div class="card mb"><h3>接管模式对比（含性能损耗说明）</h3><div id="ingressTakeoverCards" class="choice-grid"></div></div>
+          <div class="card mb"><h3>TUN 性能引擎 (tun.stack)</h3><div id="tunStackCards" class="choice-grid"></div></div>
+          <div class="grid-2">
+            <div class="card">
+              <h3>入口性能与开关</h3>
+              <div class="form-row"><label>MTU (1200–1500)<input id="inpTunMtu" type="number" min="1200" max="1500" /></label><small class="hint" data-hint="tun.mtu"></small></div>
+              <label class="chk"><input type="checkbox" id="chkAllowLan" /> 允许局域网共享 (allow-lan)</label>
+              <label class="chk"><input type="checkbox" id="chkBlockQuic" /> 代理侧拦截 UDP 443 (QUIC 回落 TCP)</label>
+              <label class="chk"><input type="checkbox" id="chkTunAutoRoute" /> auto_route 自动接管路由</label>
+              <label class="chk"><input type="checkbox" id="chkTunStrictRoute" /> strict_route 严格路由</label>
+              <label class="chk"><input type="checkbox" id="chkTunGso" /> gso 通用分段卸载</label>
+              <label class="mt">TUN 路由排除段 (route_exclude_address)<textarea id="txtTunRouteExclude" rows="4"></textarea></label>
+            </div>
+            <div class="card">
+              <h3>P2 入口应用专道 (app_listeners)</h3>
+              <div id="appListenersList" class="list"></div>
+              <div class="inline-form">
+                <input id="newListenerName" placeholder="名称" />
+                <input id="newListenerPort" type="number" placeholder="端口" />
+                <select id="newListenerTarget"><option value="🏢 办公内网">🏢 办公内网</option><option value="🌐 互联网直连">🌐 互联网直连</option><option value="🚀 海外代理">🚀 海外代理</option><option value="⚡ 自动测速">⚡ 自动测速</option><option value="🛡️ 故障转移">🛡️ 故障转移</option><option value="🏢 办公出口">🏢 办公出口</option></select>
+                <input id="newListenerRemark" placeholder="备注可选" />
+                <button id="btnAddListener" class="btn small">添加专道</button>
+              </div>
+            </div>
           </div>
-          <label class="row mt-8"><input type="checkbox" id="chkRespectRules" /> 遵循分流规则解析 (respect_rules)</label>
-        </div>
-        <div class="card">
-          <h3>防投毒运行时状态（只读）</h3>
-          <div id="dnsStatusBox" class="sim-grid"></div>
-          <p class="hint">不配置 <code>direct-nameserver</code> 时，mihomo 自动复用带 <code>nameserver-policy</code> 与 <code>fallback</code> DoH 的主解析器，防止海外直连解析被投毒。</p>
-        </div>
-      </div>
+        </section>
 
-      <details class="card collapsible-card">
-        <summary>TUN 与 Sniffer 高级设置（默认安全值，非排障勿随意改动）</summary>
-        <div class="grid-2 mt-8">
-          <div>
-            <h4>TUN 虚拟网卡</h4>
+        <section id="view-rules" class="view">
+          <div id="ruleLayersBox" class="stack mb"></div>
+          <div class="grid-2">
+            <div class="card">
+              <h3>DNS 防投毒配置</h3><div id="dnsStatusBox" class="kv-grid mb"></div>
+              <label>国内直连 DNS (public_nameservers)<textarea id="txtPublicDns" rows="2"></textarea></label>
+              <label class="mt">海外防污染 DoH (proxy_nameservers)<textarea id="txtProxyDns" rows="2"></textarea></label>
+              <div class="inline-form mt"><select id="selEnhancedMode"><option value="redir-host">redir-host</option><option value="fake-ip">fake-ip</option></select><input id="inpDnsListen" placeholder="127.0.0.1:15353" /><label class="chk"><input type="checkbox" id="chkRespectRules" /> respect_rules</label></div>
+            </div>
+            <details class="card"><summary>Sniffer 域名嗅探设置</summary><label class="chk mt"><input type="checkbox" id="chkSnifferEnable" /> 启用 Sniffer</label><label class="chk"><input type="checkbox" id="chkSnifferForceDns" /> force_dns_mapping</label><label class="chk"><input type="checkbox" id="chkSnifferParseIp" /> parse_pure_ip</label><label>跳过嗅探域名 (skip_domains)<textarea id="txtSnifferSkip" rows="5"></textarea></label></details>
+          </div>
+        </section>
+
+        <section id="view-egress" class="view">
+          <div class="kv-grid mb" id="egressSummaryCards"></div>
+          <div class="card mb">
+            <div class="card-head">
+              <h3>海外代理节点选择 (🚀 海外代理)</h3>
+              <div class="inline-form">
+                <button id="btnTestDelay" class="btn small primary">⚡ 一键测速</button>
+                <a id="btnOpenZashboard" class="btn small secondary" href="http://127.0.0.1:19090/ui/" target="_blank" rel="noopener">↗ 在新标签页打开 Zashboard</a>
+              </div>
+            </div>
+            <div id="nodeGrid" class="node-grid"></div>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><h3>订阅源 (凭据已脱敏)</h3><button id="btnRefreshProviders" class="btn small">全部刷新</button></div>
+              <div id="subsList" class="list"></div>
+              <div class="inline-form mt">
+                <select id="newSubType"><option value="cred">凭据 ID</option><option value="url">订阅 URL</option></select>
+                <input id="newSubId" placeholder="ID" />
+                <input id="newSubName" placeholder="名称" />
+                <input id="newSubSource" placeholder="凭据 ID 或 URL" />
+                <input id="newSubPrefix" placeholder="前缀可选" />
+                <button id="btnAddSub" class="btn small primary">添加</button>
+              </div>
+            </div>
+            <div class="card"><h3>单链接导入 (ConvertsV2Ray)</h3><textarea id="txtShareLinks" rows="10" placeholder="vless://...&#10;hy2://...&#10;ss://..."></textarea></div>
+          </div>
+        </section>
+
+        <section id="view-diagnose" class="view">
+          <div class="card mb">
+            <div class="card-head">
+              <h3>实时日志流</h3>
+              <div class="inline-form">
+                <select id="logLevelFilter"><option value="all">全部级别</option><option value="info">info</option><option value="warning">warning</option><option value="error">error</option></select>
+                <input id="logKeywordFilter" placeholder="关键字过滤..." />
+                <button id="btnPauseLogs" class="btn small secondary">暂停</button>
+                <button id="btnClearLogs" class="btn small secondary">清空</button>
+              </div>
+            </div>
+            <div id="fullLogsBox" class="log-box"></div>
+          </div>
+          <div class="card mb">
+            <div class="card-head"><h3>单目标全链路诊断</h3></div>
+            <div class="chips mb" id="simSamples">
+              <button type="button" class="chip" data-target="https://linux.do/">linux.do</button>
+              <button type="button" class="chip" data-target="https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned">hisense.feishu.cn</button>
+              <button type="button" class="chip" data-target="https://registry.npmjs.org/">registry.npmjs.org</button>
+              <button type="button" class="chip" data-target="https://github.com/">github.com</button>
+              <button type="button" class="chip" data-target="https://www.baidu.com/">baidu.com</button>
+              <button type="button" class="chip" data-target="https://hisense.feishu.cn/" data-inport="10820">10820 专口</button>
+            </div>
             <div class="inline-form">
-              <label>协议栈
-                <select id="selTunStack">
-                  <option value="gvisor">gvisor</option>
-                  <option value="system">system</option>
-                  <option value="mixed">mixed</option>
-                </select>
-              </label>
-              <label>MTU (1200-1500) <input id="inpTunMtu" type="number" min="1200" max="1500" /></label>
+              <input id="simTarget" value="https://linux.do/" placeholder="URL / 域名 / IP" />
+              <input id="simProcess" placeholder="进程可选" />
+              <input id="simInPort" type="number" placeholder="入站端口可选" />
+              <select id="probeMode"><option value="tun">TUN</option><option value="proxy_17890">:17890</option><option value="proxy_10820">:10820</option><option value="dns_only">仅 DNS</option></select>
+              <button id="btnSimulate" class="btn small secondary">离线模拟</button>
+              <button id="btnProbeLive" class="btn small primary">真机 DNS + 连通实测</button>
             </div>
-            <label class="row mt-8"><input type="checkbox" id="chkTunAutoRoute" /> auto_route（自动接管路由）</label>
-            <label class="row"><input type="checkbox" id="chkTunStrictRoute" /> strict_route（严格路由）</label>
-            <label class="row"><input type="checkbox" id="chkTunGso" /> gso（通用分段卸载）</label>
-            <label>DNS 劫持 (dns_hijack，每行一个)</label>
-            <textarea id="txtTunDnsHijack" rows="2"></textarea>
-            <label>路由排除段 (route_exclude_address，每行一个 CIDR)</label>
-            <textarea id="txtTunRouteExclude" rows="4"></textarea>
+            <div id="simVisualCard" class="kv-grid mt hidden"></div>
+            <details class="mt"><summary class="hint">原始模拟 JSON</summary><pre id="simResult" class="codebox"></pre></details>
           </div>
-          <div>
-            <h4>Sniffer 域名嗅探</h4>
-            <label class="row"><input type="checkbox" id="chkSnifferEnable" /> 启用 Sniffer</label>
-            <label class="row"><input type="checkbox" id="chkSnifferForceDns" /> force_dns_mapping</label>
-            <label class="row"><input type="checkbox" id="chkSnifferParseIp" /> parse_pure_ip</label>
-            <label>跳过嗅探域名 (skip_domains，每行一个)</label>
-            <textarea id="txtSnifferSkip" rows="6"></textarea>
-          </div>
-        </div>
-      </details>
-    </section>
-
-    <section id="tab-subs" class="panel">
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head">
-            <h3>订阅源 (凭据已脱敏，绝不回传明文 URL)</h3>
-            <button id="btnRefreshProviders" class="btn small">全部刷新</button>
-          </div>
-          <div id="subsList" class="list"></div>
-          <div class="sub-add-box">
-            <h4>➕ 新增订阅源</h4>
-            <div class="inline-form">
-              <select id="newSubType">
-                <option value="cred">device-ctx 凭据 ID</option>
-                <option value="url">订阅 URL</option>
-              </select>
-              <input id="newSubId" placeholder="ID (如 sub-backup)" />
-              <input id="newSubName" placeholder="名称 (如 备用机场)" />
-              <input id="newSubSource" placeholder="凭据 ID 或 https://..." />
-              <input id="newSubPrefix" placeholder="节点前缀可选 (如 备用-)" />
-              <button id="btnAddSub" class="btn small primary">添加订阅源</button>
+          <div class="card mb">
+            <div class="card-head">
+              <h3>一键全场景验收套件</h3>
+              <div class="inline-form">
+                <select id="verifyCategory"><option value="">全部分类</option><option value="office_domain">office_domain</option><option value="office_ip">office_ip</option><option value="feishu_domain">feishu_domain</option><option value="app_listener">app_listener</option><option value="process_rule">process_rule</option><option value="loopback_lan">loopback_lan</option><option value="ncsi">ncsi</option><option value="cn_direct">cn_direct</option><option value="overseas_ai_vps">overseas_ai_vps</option></select>
+                <button id="btnRunVerifyOffline" class="btn small secondary">离线验证</button>
+                <button id="btnRunVerifyLive" class="btn small primary">真机实测验收</button>
+              </div>
             </div>
+            <div id="verifyReportBox" class="hint">点击按钮运行验收套件。</div>
           </div>
-        </div>
-        <div class="card">
-          <h3>单链接导入 (ConvertsV2Ray, 每行一条 URI)</h3>
-          <textarea id="txtShareLinks" rows="12" placeholder="vless://...&#10;hy2://...&#10;ss://..."></textarea>
-          <p class="hint">修改后请点击顶部「两级 Dry-Run 校验」与「安全应用并热重载」。</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-simulator" class="panel">
-      <div class="card mb-16">
-        <h3>单目标诊断（离线推演 + 真机 DNS &amp; 连通实测）</h3>
-        <div class="sample-chips" id="simSamples">
-          <button type="button" class="chip" data-target="https://linux.do/" data-process="" data-inport="">linux.do</button>
-          <button type="button" class="chip" data-target="https://hisense.feishu.cn/sheets/Y0oXsFrSlhaFP8tgT4Ec0vq3ned" data-process="" data-inport="">hisense.feishu.cn</button>
-          <button type="button" class="chip" data-target="https://registry.npmjs.org/" data-process="" data-inport="">registry.npmjs.org</button>
-          <button type="button" class="chip" data-target="https://github.com/" data-process="" data-inport="">github.com</button>
-          <button type="button" class="chip" data-target="http://www.msftconnecttest.com/connecttest.txt" data-process="" data-inport="">微软 NCSI</button>
-          <button type="button" class="chip" data-target="https://www.baidu.com/" data-process="" data-inport="">www.baidu.com</button>
-          <button type="button" class="chip" data-target="https://hisense.feishu.cn/" data-process="" data-inport="10820">10820 专口</button>
-        </div>
-        <div class="inline-form">
-          <input id="simTarget" placeholder="URL / 域名 / IP" value="https://linux.do/" />
-          <input id="simProcess" placeholder="进程名可选 (如 Feishu.exe)" />
-          <input id="simInPort" type="number" placeholder="入站端口可选 (如 10820)" />
-          <select id="probeMode">
-            <option value="tun">TUN 模式</option>
-            <option value="proxy_17890">HTTP 代理 :17890</option>
-            <option value="proxy_10820">办公专口 :10820</option>
-            <option value="dns_only">仅查内核 DNS</option>
-          </select>
-          <button id="btnSimulate" class="btn secondary">离线规则模拟</button>
-          <button id="btnProbeLive" class="btn primary">真机 DNS + 连通实测</button>
-        </div>
-        <div id="simVisualCard" class="sim-card hidden"></div>
-        <details id="simRawDetails" class="raw-details">
-          <summary>查看原始模拟/探针 JSON</summary>
-          <pre id="simResult" class="codebox">点击上方按钮查看模拟或实测结果...</pre>
-        </details>
-      </div>
-
-      <div class="card mb-16">
-        <div class="card-head">
-          <h3>一键全场景验收套件</h3>
-          <div class="inline-form">
-            <select id="verifyCategory">
-              <option value="">全部分类</option>
-              <option value="office_domain">office_domain</option>
-              <option value="office_ip">office_ip</option>
-              <option value="feishu_domain">feishu_domain</option>
-              <option value="app_listener">app_listener</option>
-              <option value="process_rule">process_rule</option>
-              <option value="loopback_lan">loopback_lan</option>
-              <option value="ncsi">ncsi</option>
-              <option value="cn_direct">cn_direct</option>
-              <option value="overseas_ai_vps">overseas_ai_vps</option>
-            </select>
-            <button id="btnRunVerifyOffline" class="btn small secondary">运行离线全量验证</button>
-            <button id="btnRunVerifyLive" class="btn small primary">运行真机实测验收</button>
+          <div class="card mb">
+            <div class="card-head"><h3>活跃连接审计</h3><button id="btnRefreshConns" class="btn small">刷新连接与日志</button></div>
+            <div id="connsSummaryBox" class="hint">点击刷新查看前 50 条活跃连接并快捷加白名单。</div>
           </div>
-        </div>
-        <div id="verifyReportBox" class="hint">点击「运行离线全量验证」或「运行真机实测验收」查看分类汇总与失败明细。</div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h3>最近连接与异常排错</h3>
-          <button id="btnRefreshConns" class="btn small">刷新活跃连接与日志</button>
-        </div>
-        <div id="connsSummaryBox" class="hint">点击「刷新活跃连接与日志」查看前 50 条连接并支持一键加白名单（+直连 / +代理 / +办公）。</div>
-      </div>
-    </section>
-
-    <section id="tab-snapshots" class="panel">
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head">
-            <h3>系统全面体检 (doctor)</h3>
-            <div>
-              <button id="btnUpdateRules" class="btn small">更新 4 个规则集 &amp; GeoIP</button>
-              <button id="btnRefreshDoctor" class="btn small secondary">重新体检</button>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head"><h3>异步系统体检</h3><div class="inline-form"><button id="btnUpdateRules" class="btn small">更新规则集</button><button id="btnRefreshDoctor" class="btn small secondary">重新体检</button></div></div>
+              <div id="doctorCards" class="kv-grid"></div>
             </div>
+            <div class="card"><h3>配置快照与回滚</h3><div id="snapshotsList" class="list"></div></div>
           </div>
-          <div id="doctorCards" class="sim-grid mb-12"></div>
-          <details class="raw-details">
-            <summary>查看原始 doctor JSON</summary>
-            <pre id="doctorBox" class="codebox">加载中...</pre>
-          </details>
-        </div>
-        <div class="card">
-          <h3>配置快照与回滚 (最多保留 15 份)</h3>
-          <div id="snapshotsList" class="list"></div>
-        </div>
-      </div>
-    </section>
-
-    <section id="tab-zashboard" class="panel">
-      <div class="zashboard-toolbar">
-        <span>内核 WebUI 地址：<code id="zashboardUrlText">-</code></span>
-        <a id="btnOpenZashboard" class="btn small primary" href="http://127.0.0.1:19090/ui/" target="_blank" rel="noopener">↗ 在外部浏览器打开 Zashboard</a>
-      </div>
-      <iframe id="zashboardFrame" class="zashboard-frame" title="Zashboard 实时面板"></iframe>
-    </section>
-  </main>
-
+        </section>
+      </main>
+    </div>
+  </div>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

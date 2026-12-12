@@ -14,6 +14,7 @@ import {
   simulateTraffic
 } from '../gen-config.mjs';
 import {
+  buildSafePaths,
   cmdDesktop,
   countExtraNonSandboxHinetProcs,
   createSnapshot,
@@ -25,12 +26,14 @@ import {
   restoreSnapshotFiles
 } from '../hinet-ctl.mjs';
 import { createDoctorCache, mergeEditableRules, startHubServer } from '../hub-server.mjs';
-import { DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
+import { checkPidAliveWith } from '../core/sys.mjs';
+import { buildSysProxyCliArgs, DEFAULT_BYPASS_LIST, splitHostPort } from '../sysproxy.mjs';
 import {
   evaluateOfflineCases,
   loadRoutingCases,
   matchesLogDestinationHost,
   parseCurlWriteout,
+  runLiveProbes,
   validateCurlMetrics
 } from '../verify-routing-cases.mjs';
 
@@ -299,9 +302,9 @@ test('cmdDesktop --status --sandbox and hub-ui v3.0 assets are wired properly', 
 
   const html = fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'hub-ui', 'index.html'), 'utf8');
   assert.ok(html.includes('id="sandboxBadge"'));
-  assert.ok(html.includes('id="zashboardFrame"'));
+  assert.ok(html.includes('id="view-overview"'));
   assert.ok(html.includes('id="btnAddSub"'));
-  assert.ok(html.includes('id="simSamples"'));
+  assert.ok(html.includes('id="stepsBar"'));
 });
 
 test('decideKernelStartAction and getDesktopSpawnOptions handle adopt, stale cleanup, and window visibility', () => {
@@ -603,4 +606,208 @@ test('matchesLogDestinationHost only matches destination host after -->', () => 
 
   const destSub = 'time="2026-12-11T21:08:54+08:00" level=info msg="[TCP] 198.18.0.1:50001 --> 127.0.0.1.example.com:443 match Match using 🚀 海外代理"';
   assert.equal(matchesLogDestinationHost(destSub, '127.0.0.1'), false);
+});
+
+test('v4.0: /api/schema, non-blocking /api/overview (<100ms), /api/doctor, PUT /api/proxies/:group', async () => {
+  const http = await import('node:http');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-v4-'));
+  const rt = getRuntimePaths(tmpDir);
+  fs.copyFileSync(path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml'), rt.rulesFile);
+
+  let switched = null;
+  const mockKernel = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && u.pathname === '/version') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ meta: true, version: 'mock' }));
+    }
+    if (req.method === 'GET' && u.pathname === '/proxies') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ proxies: { '🚀 海外代理': { now: '⚡ 自动测速', all: ['🌐 互联网直连', '⚡ 自动测速'] } } }));
+    }
+    if (req.method === 'PUT' && u.pathname.startsWith('/proxies/')) {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      switched = { group: decodeURIComponent(u.pathname.slice('/proxies/'.length)), body: JSON.parse(Buffer.concat(chunks).toString('utf8')) };
+      res.writeHead(204);
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ providers: {} }));
+  });
+  await new Promise((r) => mockKernel.listen(0, '127.0.0.1', r));
+  const kPort = mockKernel.address().port;
+
+  const hub = await startHubServer({
+    host: '127.0.0.1',
+    port: 0,
+    rt,
+    genOpts: parseGenArgs(['--no-sub', '--skip-adapter-probe', '--rules', rt.rulesFile]),
+    ctlAddr: `127.0.0.1:${kPort}`,
+  });
+
+  try {
+    const base = `http://127.0.0.1:${hub.port}`;
+    const schemaRes = await (await fetch(`${base}/api/schema`)).json();
+    assert.equal(schemaRes.ok, true);
+    assert.equal(schemaRes.schema.takeoverModes.length, 3);
+    assert.equal(schemaRes.schema.tunStacks.length, 3);
+    assert.equal(schemaRes.schema.ruleLayers.length, 6);
+
+    const t0 = Date.now();
+    const ov = await (await fetch(`${base}/api/overview`)).json();
+    const elapsed = Date.now() - t0;
+    assert.equal(ov.ok, true);
+    assert.ok(elapsed < 100, `/api/overview took ${elapsed}ms (>=100ms)`);
+    assert.equal(ov.status.wsBaseUrl, `ws://127.0.0.1:${kPort}`);
+    assert.ok(ov.doctorSummary);
+    assert.equal(ov.kernel.overseasNow, '⚡ 自动测速');
+    assert.ok(ov.kernel.proxies['🚀 海外代理']);
+
+    const docRes = await (await fetch(`${base}/api/doctor`)).json();
+    assert.equal(docRes.ok, true);
+    assert.equal(docRes.doctor.action, 'doctor');
+
+    const putRes = await (await fetch(`${base}/api/proxies/${encodeURIComponent('🚀 海外代理')}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '🌐 互联网直连' }),
+    })).json();
+    assert.equal(putRes.ok, true);
+    assert.equal(switched.group, '🚀 海外代理');
+    assert.equal(switched.body.name, '🌐 互联网直连');
+  } finally {
+    await hub.close();
+    await new Promise((r) => mockKernel.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v4.0: generateConfig supports tun.stack=mixed', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-mixed-'));
+  const rulesPath = path.join(tmpDir, 'rules.yaml');
+  fs.writeFileSync(rulesPath, 'takeover_mode: tun\ntun:\n  stack: mixed\n  mtu: 1400\n', 'utf8');
+  try {
+    const { cfg } = await generateConfig(parseGenArgs(['--no-sub', '--skip-adapter-probe', '--platform', 'windows', '--rules', rulesPath]));
+    assert.equal(cfg.tun.enable, true);
+    assert.equal(cfg.tun.stack, 'mixed');
+    assert.equal(cfg.tun.mtu, 1400);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v4.0: buildSafePaths includes sandboxDir, providersDir, rulesDir, appCache, and uiDir', () => {
+  const sb = getRuntimePaths('/tmp/hinet-sb-test');
+  const sp = buildSafePaths(sb, { uiDir: '/tmp/custom-ui' });
+  assert.ok(sp.includes(sb.sandboxDir));
+  assert.ok(sp.includes(sb.providersDir));
+  assert.ok(sp.includes(sb.rulesDir));
+  assert.ok(sp.includes(sb.uiDir));
+  assert.ok(sp.includes('/tmp/custom-ui'));
+});
+
+test('v4.0: buildSysProxyCliArgs uses getlantern sysproxy-cmd on/off format (never global/set)', () => {
+  assert.deepEqual(buildSysProxyCliArgs('on', '127.0.0.1', '17890'), ['on', '127.0.0.1', '17890']);
+  assert.deepEqual(buildSysProxyCliArgs('off', '127.0.0.1', '17890'), ['off', '127.0.0.1', '17890']);
+  assert.throws(() => buildSysProxyCliArgs('global', '127.0.0.1', '17890'), /无效 sysproxy 动作/);
+  assert.throws(() => buildSysProxyCliArgs('set', '127.0.0.1', '17890'), /无效 sysproxy 动作/);
+});
+
+test('v4.0: checkPidAliveWith treats EPERM as alive (elevated Windows process) and ESRCH as dead', () => {
+  assert.equal(checkPidAliveWith(1234, () => {}), true);
+  assert.equal(checkPidAliveWith(1234, () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; }), true);
+  assert.equal(checkPidAliveWith(1234, () => { const e = new Error('ESRCH'); e.code = 'ESRCH'; throw e; }), false);
+  assert.equal(checkPidAliveWith(0, () => {}), false);
+});
+
+test('v4.0: runLiveProbes uses probeTarget, checks bypass_tun_ip leak, and validates expectOutboundLog/expectLogPattern', async () => {
+  const http = await import('node:http');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-live-probe-'));
+  const logFile = path.join(tmpDir, 'HiNetManager.log');
+  fs.writeFileSync(logFile, '');
+
+  const curlCommands = [];
+  const server = http.createServer(async (req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.method === 'GET' && u.pathname === '/dns/query') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ Answer: [{ data: '172.16.1.10' }] }));
+      return;
+    }
+    if (req.method === 'POST' && u.pathname === '/mcp') {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const cmd = body?.params?.arguments?.command || '';
+      curlCommands.push(cmd);
+      if (cmd.includes('leaked.hisense.com')) {
+        fs.appendFileSync(logFile, 'time="2026-12-12T12:20:00+08:00" level=info msg="[TCP] 198.18.0.1:1234 --> leaked.hisense.com:443 match Match using 🏢 办公内网"\n');
+      } else if (cmd.includes('ok-out.example.com')) {
+        fs.appendFileSync(logFile, 'time="2026-12-12T12:20:01+08:00" level=info msg="[TCP] 198.18.0.1:1235 --> ok-out.example.com:443 match Match using 🚀 海外代理"\n');
+      } else if (cmd.includes('bad-out.example.com')) {
+        fs.appendFileSync(logFile, 'time="2026-12-12T12:20:02+08:00" level=info msg="[TCP] 198.18.0.1:1236 --> bad-out.example.com:443 match Match using 🌐 互联网直连"\n');
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ result: { content: [{ text: 'code=302 ip=172.16.1.10 tls=0.100 total=0.200' }] } }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  try {
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+    const ctlAddr = `127.0.0.1:${port}`;
+    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+
+    const cases = [
+      {
+        id: 'probe-target-bypass-ok',
+        category: 'office_domain',
+        target: 'https://mail.hisense.com/coremail/XT/index.jsp',
+        liveProbe: { enabled: true, mode: 'bypass_tun_ip', probeTarget: 'https://mail.hisense.com/', expectDnsPattern: '^172\\.16\\.', expectHttpCodes: [200, 302] }
+      },
+      {
+        id: 'bypass-leaked',
+        category: 'office_domain',
+        target: 'https://leaked.hisense.com/',
+        liveProbe: { enabled: true, mode: 'bypass_tun_ip', expectHttpCodes: [200, 302] }
+      },
+      {
+        id: 'outbound-log-ok',
+        category: 'overseas_ai_vps',
+        target: 'https://ok-out.example.com/',
+        liveProbe: { enabled: true, mode: 'tun', expectHttpCodes: [302], expectOutboundLog: '🚀 海外代理', expectLogPattern: 'ok-out\\.example\\.com:443' }
+      },
+      {
+        id: 'outbound-log-mismatch',
+        category: 'overseas_ai_vps',
+        target: 'https://bad-out.example.com/',
+        liveProbe: { enabled: true, mode: 'tun', expectHttpCodes: [302], expectOutboundLog: '🚀 海外代理' }
+      }
+    ];
+
+    const res = await runLiveProbes({ cases, logPath: logFile, ctlAddr, mcpUrl });
+    assert.equal(res.total, 4);
+    assert.equal(res.passed, 2);
+    assert.equal(res.failed, 2);
+    assert.equal(res.ok, false);
+    assert.ok(curlCommands[0].includes('"https://mail.hisense.com/"'));
+    assert.ok(!curlCommands[0].includes('coremail/XT/index.jsp'));
+
+    const leaked = res.details.find((d) => d.id === 'bypass-leaked');
+    assert.equal(leaked.ok, false);
+    assert.ok(leaked.errors.some((e) => e.includes('bypass_tun_ip unexpectedly logged in kernel')));
+
+    const outOk = res.details.find((d) => d.id === 'outbound-log-ok');
+    assert.equal(outOk.ok, true);
+
+    const outBad = res.details.find((d) => d.id === 'outbound-log-mismatch');
+    assert.equal(outBad.ok, false);
+    assert.ok(outBad.errors.some((e) => e.includes('日志出站未匹配 🚀 海外代理')));
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

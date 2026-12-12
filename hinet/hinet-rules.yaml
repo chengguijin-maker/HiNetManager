@@ -48,7 +48,7 @@ sniffer:
 
 tun:
   enable: true
-  stack: gvisor
+  stack: mixed
   mtu: 1400
   gso: false
   auto_route: true

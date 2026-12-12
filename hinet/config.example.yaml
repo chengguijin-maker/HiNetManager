@@ -1,5 +1,4 @@
-# HiNetManager v2.0 (GPL-3.0) - 原生 Providers + 6 层分流 + 防 DNS 泄漏配置
-# platform=windows takeover_mode=tun profile_mode=company_direct office_if=办公 public_if=NET degradedSingleNic=false
+# HiNetManager v4.0 示例配置（无敏感信息、无个人路径、零明文订阅）
 mixed-port: 17890
 allow-lan: true
 bind-address: "*"
@@ -13,6 +12,7 @@ external-ui: ./ui
 secret: ""
 geodata-mode: true
 find-process-mode: strict
+
 sniffer:
   enable: true
   force-dns-mapping: true
@@ -20,27 +20,22 @@ sniffer:
   override-destination: true
   sniff:
     HTTP:
-      ports:
-        - 80
-        - 8080-8880
+      ports: [80, 8080-8880]
       override-destination: true
     TLS:
-      ports:
-        - 443
-        - 8443
+      ports: [443, 8443]
     QUIC:
-      ports:
-        - 443
-        - 8443
+      ports: [443, 8443]
   skip-domain:
     - Mijia Cloud
     - +.hisense.com
     - +.hisense.ad
     - +.msftconnecttest.com
     - +.msftncsi.com
+
 tun:
   enable: true
-  stack: gvisor
+  stack: mixed
   mtu: 1400
   gso: false
   auto-route: true
@@ -56,6 +51,7 @@ tun:
     - 100.64.0.0/10
     - 224.0.0.0/4
     - 255.255.255.255/32
+
 listeners:
   - name: office-mixed
     type: mixed
@@ -67,31 +63,38 @@ listeners:
     port: 10820
     listen: 0.0.0.0
     rule: app-office-feishu-10820
+
 sub-rules:
   office-subrule:
     - DOMAIN,localhost,🔁 本机回环
     - DOMAIN-SUFFIX,localhost,🔁 本机回环
+    - DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环
     - IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve
     - IP-CIDR6,::1/128,🔁 本机回环,no-resolve
     - MATCH,🏢 办公出口
   app-office-feishu-10820:
     - DOMAIN,localhost,🔁 本机回环
     - DOMAIN-SUFFIX,localhost,🔁 本机回环
+    - DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环
     - IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve
     - IP-CIDR6,::1/128,🔁 本机回环,no-resolve
     - MATCH,🏢 办公内网
+
 dns:
   enable: true
   ipv6: false
   enhanced-mode: redir-host
   respect-rules: true
   listen: 127.0.0.1:15353
-  default-nameserver: &a1
+  default-nameserver:
     - 223.5.5.5#NET
     - 119.29.29.29#NET
-  proxy-server-nameserver: *a1
-  direct-nameserver: *a1
-  nameserver: *a1
+  proxy-server-nameserver:
+    - 223.5.5.5#NET
+    - 119.29.29.29#NET
+  nameserver:
+    - 223.5.5.5#NET
+    - 119.29.29.29#NET
   fallback:
     - https://1.1.1.1/dns-query#🚀 海外代理
     - https://8.8.8.8/dns-query#🚀 海外代理
@@ -102,131 +105,15 @@ dns:
       - 240.0.0.0/4
       - 0.0.0.0/32
   nameserver-policy:
-    +.hisense.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.hisense.ad:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.hmct.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.sso360.cn:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.feishu.cn:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.feishucdn.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.larkoffice.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.larksuite.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.bytednsdoc.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.byteimg.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.bytescm.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.bytedance.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.zijieapi.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.doubao.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.volccdn.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.volces.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.snssdk.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.pstatp.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.bytetos.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.bytegoofy.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.ibytedapm.com:
-      - 172.16.41.200#办公
-      - 172.16.41.199#办公
-      - 172.16.35.20#办公
-    +.msftconnecttest.com:
+    "+.hisense.com":
+      - 172.16.40.25#办公
+    "+.feishu.cn":
+      - 172.16.40.25#办公
+    "+.msftconnecttest.com":
       - 223.5.5.5#NET
-      - 119.29.29.29#NET
-    +.msftncsi.com:
+    "rule-set:cn-domain":
       - 223.5.5.5#NET
-      - 119.29.29.29#NET
-    rule-set:cn-domain:
-      - 223.5.5.5#NET
-      - 119.29.29.29#NET
-    rule-set:private-domain:
-      - 223.5.5.5#NET
-      - 119.29.29.29#NET
-rule-providers:
-  gfw:
-    type: http
-    behavior: domain
-    format: mrs
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs
-    path: rules/gfw.mrs
-    interval: 86400
-  cn-domain:
-    type: http
-    behavior: domain
-    format: mrs
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs
-    path: rules/cn-domain.mrs
-    interval: 86400
-  cn-ip:
-    type: http
-    behavior: ipcidr
-    format: mrs
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs
-    path: rules/cn-ip.mrs
-    interval: 86400
-  private-domain:
-    type: http
-    behavior: domain
-    format: mrs
-    url: https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs
-    path: rules/private-domain.mrs
-    interval: 86400
+
 proxies:
   - name: 🔁 本机回环
     type: direct
@@ -239,6 +126,7 @@ proxies:
   - name: 🌐 互联网直连
     type: direct
     interface-name: NET
+
 proxy-groups:
   - name: 🚀 海外代理
     type: select
@@ -249,41 +137,15 @@ proxy-groups:
     proxies:
       - 🏢 办公内网
       - 🌐 互联网直连
+
 rules:
   - PROCESS-NAME,Feishu.exe,🏢 办公内网
-  - PROCESS-NAME,Lark.exe,🏢 办公内网
-  - PROCESS-NAME,HiChat.exe,🏢 办公内网
   - DOMAIN-SUFFIX,msftconnecttest.com,🌐 互联网直连
-  - DOMAIN-SUFFIX,msftncsi.com,🌐 互联网直连
   - DOMAIN,localhost,🔁 本机回环
-  - DOMAIN-SUFFIX,localhost,🔁 本机回环
-  - IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve
-  - IP-CIDR6,::1/128,🔁 本机回环,no-resolve
   - IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve
   - IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve
-  - IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve
   - DOMAIN-SUFFIX,hisense.com,🏢 办公内网
-  - DOMAIN-SUFFIX,hisense.ad,🏢 办公内网
-  - DOMAIN-SUFFIX,hmct.com,🏢 办公内网
-  - DOMAIN-SUFFIX,sso360.cn,🏢 办公内网
   - DOMAIN-SUFFIX,feishu.cn,🏢 办公内网
-  - DOMAIN-SUFFIX,feishucdn.com,🏢 办公内网
-  - DOMAIN-SUFFIX,larkoffice.com,🏢 办公内网
-  - DOMAIN-SUFFIX,larksuite.com,🏢 办公内网
-  - DOMAIN-SUFFIX,bytednsdoc.com,🏢 办公内网
-  - DOMAIN-SUFFIX,byteimg.com,🏢 办公内网
-  - DOMAIN-SUFFIX,bytescm.com,🏢 办公内网
-  - DOMAIN-SUFFIX,bytedance.com,🏢 办公内网
-  - DOMAIN-SUFFIX,zijieapi.com,🏢 办公内网
-  - DOMAIN-SUFFIX,doubao.com,🏢 办公内网
-  - DOMAIN-SUFFIX,volccdn.com,🏢 办公内网
-  - DOMAIN-SUFFIX,volces.com,🏢 办公内网
-  - DOMAIN-SUFFIX,snssdk.com,🏢 办公内网
-  - DOMAIN-SUFFIX,pstatp.com,🏢 办公内网
-  - DOMAIN-SUFFIX,bytetos.com,🏢 办公内网
-  - DOMAIN-SUFFIX,bytegoofy.com,🏢 办公内网
-  - DOMAIN-SUFFIX,ibytedapm.com,🏢 办公内网
-  - RULE-SET,private-domain,🏠 本地局域网
   - RULE-SET,cn-domain,🌐 互联网直连
   - RULE-SET,cn-ip,🌐 互联网直连,no-resolve
   - MATCH,🚀 海外代理
