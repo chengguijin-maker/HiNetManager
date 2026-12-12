@@ -128,9 +128,10 @@ export function loadRulesFile(rulesPath) {
       enabled: s?.enabled !== false, cred_id: s?.cred_id ? String(s.cred_id) : '',
       field: String(s?.field || 'secret'), url: s?.url ? String(s.url) : '',
       interval: Number(s?.interval) || 3600, prefix: s?.prefix ? String(s.prefix) : '',
+      filter: s?.filter ? String(s.filter) : '', exclude_filter: s?.exclude_filter ? String(s.exclude_filter) : '',
     }));
   } else if (parsed.subscription && typeof parsed.subscription === 'object') {
-    subscriptions = [{ id: 'sub-main', name: '主订阅', enabled: parsed.subscription.enabled !== false, cred_id: String(parsed.subscription.cred_id || ''), field: String(parsed.subscription.field || 'secret'), url: parsed.subscription.url ? String(parsed.subscription.url) : '', interval: 3600, prefix: '' }];
+    subscriptions = [{ id: 'sub-main', name: '主订阅', enabled: parsed.subscription.enabled !== false, cred_id: String(parsed.subscription.cred_id || ''), field: String(parsed.subscription.field || 'secret'), url: parsed.subscription.url ? String(parsed.subscription.url) : '', interval: 3600, prefix: '', filter: '', exclude_filter: '' }];
   }
 
   let appListeners = [];
@@ -247,17 +248,21 @@ function resolveProviders(opts, facts, rulesCfg, defaults) {
       fs.copyFileSync(opts.subCacheFile, providerPath);
     }
     const extra = sub.prefix ? { 'additional-prefix': sub.prefix } : {};
+    const filterFields = {
+      ...(sub.filter ? { filter: sub.filter } : {}),
+      ...(sub.exclude_filter ? { 'exclude-filter': sub.exclude_filter } : {}),
+    };
     let url = sub.url;
     if (!url && sub.cred_id) {
       try { url = readSubscriptionUrlFromCred(sub.cred_id, sub.field || 'secret', defaults); }
       catch (err) {
         providerErrors.push(`${id}: ${err?.message || err}`);
-        if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...makeProviderBase(facts.publicIf, extra) };
+        if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
         continue;
       }
     }
-    if (url) proxyProviders[id] = { type: 'http', url, path: providerPath, interval: Number(sub.interval) || 3600, ...makeProviderBase(facts.publicIf, extra) };
-    else if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...makeProviderBase(facts.publicIf, extra) };
+    if (url) proxyProviders[id] = { type: 'http', url, path: providerPath, interval: Number(sub.interval) || 3600, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
+    else if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
   }
   const activeLinks = (rulesCfg.share_links || []).filter((x) => x && (typeof x === 'string' || x.enabled !== false)).map((x) => (typeof x === 'string' ? x.trim() : String(x.uri || '').trim())).filter(Boolean);
   const shareFile = path.join(opts.providersDir, 'share-links.txt');

@@ -811,3 +811,70 @@ test('v4.0: runLiveProbes uses probeTarget, checks bypass_tun_ip leak, and valid
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v4.0: subscriptions filter/exclude_filter emit to proxy-providers and mergeEditableRules validates subscriptions & app_listeners', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-sub-edit-'));
+  const rulesPath = path.join(tmpDir, 'hinet-rules.yaml');
+  try {
+    const base = YAML.parse(fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml'), 'utf8'));
+    base.subscriptions = [
+      { id: 'sub-a', name: '机场A', enabled: true, url: 'https://sub.example.com/secret-token-123', interval: 7200, prefix: '[A] ', filter: '香港|日本', exclude_filter: '剩余|到期' },
+    ];
+    fs.writeFileSync(rulesPath, YAML.stringify(base, { lineWidth: 0 }), 'utf8');
+
+    const loaded = loadRulesFile(rulesPath);
+    assert.equal(loaded.subscriptions[0].filter, '香港|日本');
+    assert.equal(loaded.subscriptions[0].exclude_filter, '剩余|到期');
+
+    const { cfg } = await generateConfig(parseGenArgs(['--skip-adapter-probe', '--platform', 'windows', '--rules', rulesPath, '--out', path.join(tmpDir, 'out.yaml')]));
+    assert.equal(cfg['proxy-providers']['sub-a'].filter, '香港|日本');
+    assert.equal(cfg['proxy-providers']['sub-a']['exclude-filter'], '剩余|到期');
+    assert.equal(cfg['proxy-providers']['sub-a'].override['additional-prefix'], '[A] ');
+
+    // 1. 改名称/间隔/前缀/过滤，留空 url 保留原 url，清空 exclude_filter
+    const keptUrl = mergeEditableRules(base, {
+      subscriptions: [{ id: 'sub-a', name: '机场A-改', enabled: true, sourceType: 'url', url: '', interval: 21600, prefix: '[B] ', filter: '新加坡', exclude_filter: '' }],
+    });
+    assert.equal(keptUrl.subscriptions[0].url, 'https://sub.example.com/secret-token-123');
+    assert.equal(keptUrl.subscriptions[0].interval, 21600);
+    assert.equal(keptUrl.subscriptions[0].prefix, '[B] ');
+    assert.equal(keptUrl.subscriptions[0].filter, '新加坡');
+    assert.equal(keptUrl.subscriptions[0].exclude_filter, undefined);
+
+    // 2. url -> cred_id 互切清除旧 url
+    const switchedToCred = mergeEditableRules(keptUrl, {
+      subscriptions: [{ id: 'sub-a', name: '机场A-凭据', enabled: true, sourceType: 'cred', cred_id: 'my_sub_cred', field: 'url', interval: 3600 }],
+    });
+    assert.equal(switchedToCred.subscriptions[0].cred_id, 'my_sub_cred');
+    assert.equal(switchedToCred.subscriptions[0].field, 'url');
+    assert.equal(switchedToCred.subscriptions[0].url, undefined);
+
+    // 3. cred_id -> url 互切清除旧 cred_id
+    const switchedToUrl = mergeEditableRules(switchedToCred, {
+      subscriptions: [{ id: 'sub-a', name: '机场A-新URL', enabled: true, sourceType: 'url', url: 'https://new.example.com/sub', interval: 3600 }],
+    });
+    assert.equal(switchedToUrl.subscriptions[0].cred_id, '');
+    assert.equal(switchedToUrl.subscriptions[0].url, 'https://new.example.com/sub');
+
+    // 4. 非法 interval 拦截
+    assert.throws(() => mergeEditableRules(base, {
+      subscriptions: [{ id: 'sub-a', name: 'x', sourceType: 'url', url: 'https://a.test', interval: 30 }],
+    }), /interval 必须为 >= 60 的整数/);
+    assert.throws(() => mergeEditableRules(base, {
+      subscriptions: [{ id: 'sub-a', name: 'x', sourceType: 'url', url: 'https://a.test', interval: 120.5 }],
+    }), /interval 必须为 >= 60 的整数/);
+
+    // 5. app_listeners 端口重复与非法端口拦截
+    assert.throws(() => mergeEditableRules(base, {
+      app_listeners: [
+        { name: '专道1', port: 10820, target: '🏢 办公内网' },
+        { name: '专道2', port: 10820, target: '🚀 海外代理' },
+      ],
+    }), /app_listeners 端口重复: 10820/);
+    assert.throws(() => mergeEditableRules(base, {
+      app_listeners: [{ name: '专道1', port: 70000, target: '🏢 办公内网' }],
+    }), /port 必须为 1\.\.65535 的整数/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

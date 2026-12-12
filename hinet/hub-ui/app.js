@@ -182,14 +182,46 @@ function renderNodesAndEgress() {
   }
 }
 
+let editingListenerIdx = -1;
+let editingSubId = null;
+
 function renderListeners() {
   const list = $('appListenersList');
   list.innerHTML = '';
+  const targets = ['🏢 办公内网', '🌐 互联网直连', '🚀 海外代理', '⚡ 自动测速', '🛡️ 故障转移', '🏢 办公出口'];
   for (const [idx, item] of (currentConfig.app_listeners || []).entries()) {
-    list.appendChild(el('div', { className: 'list-item' }, [
-      el('span', {}, [el('b', {}, item.name), ` :${item.port} → ${item.target} ${item.remark ? `(${item.remark})` : ''}`]),
-      el('button', { className: 'btn small secondary', onclick: () => { currentConfig.app_listeners.splice(idx, 1); setDirty(true); renderListeners(); } }, '移除')
-    ]));
+    const row = el('div', { className: 'list-item sub-item-col' }, [
+      el('div', { className: 'sub-item-head' }, [
+        el('span', {}, [el('b', {}, item.name), ` :${item.port} → ${item.target} ${item.lock_target === false ? '[未锁定]' : ''}${item.remark ? ` (${item.remark})` : ''}`]),
+        el('div', { className: 'inline-form' }, [
+          el('button', { className: 'btn small secondary', onclick: () => { editingListenerIdx = editingListenerIdx === idx ? -1 : idx; renderListeners(); } }, editingListenerIdx === idx ? '收起' : '编辑'),
+          el('button', { className: 'btn small secondary', onclick: () => { currentConfig.app_listeners.splice(idx, 1); editingListenerIdx = -1; setDirty(true); renderListeners(); } }, '移除')
+        ])
+      ])
+    ]);
+    if (editingListenerIdx === idx) {
+      const inpName = el('input', { value: item.name || '', placeholder: '名称' });
+      const inpPort = el('input', { type: 'number', value: String(item.port || ''), placeholder: '端口' });
+      const selTarget = el('select', {}, targets.map((t) => el('option', { value: t }, t)));
+      selTarget.value = item.target || '🏢 办公内网';
+      const chkLock = el('input', { type: 'checkbox' });
+      chkLock.checked = item.lock_target !== false;
+      const inpRemark = el('input', { value: item.remark || '', placeholder: '备注' });
+      row.appendChild(el('div', { className: 'inline-edit-box' }, [
+        el('div', { className: 'inline-form' }, [inpName, inpPort, selTarget, el('label', { className: 'chk' }, [chkLock, '锁定出口']), inpRemark]),
+        el('div', { className: 'inline-form' }, [
+          el('button', { className: 'btn small primary', onclick: () => {
+            const n = inpName.value.trim(); const p = Number(inpPort.value);
+            if (!n || !Number.isInteger(p) || p < 1 || p > 65535) return showToast('请输入有效名称和端口', 'err');
+            if ((currentConfig.app_listeners || []).some((l, i) => i !== idx && Number(l.port) === p)) return showToast(`端口 ${p} 已存在`, 'err');
+            currentConfig.app_listeners[idx] = { ...item, name: n, port: p, target: selTarget.value, lock_target: chkLock.checked, remark: inpRemark.value.trim() };
+            editingListenerIdx = -1; setDirty(true); renderListeners();
+          } }, '保存'),
+          el('button', { className: 'btn small secondary', onclick: () => { editingListenerIdx = -1; renderListeners(); } }, '取消')
+        ])
+      ]));
+    }
+    list.appendChild(row);
   }
 }
 
@@ -197,25 +229,113 @@ function renderSubs() {
   const list = $('subsList');
   list.innerHTML = '';
   const providersMap = overview?.kernel?.proxyProviders || {};
+  const hints = schema?.fieldHints || {};
   for (const [idx, sub] of (currentConfig.subscriptions || []).entries()) {
-    const srcText = sub.cred_id ? `凭据: ${sub.cred_id}` : (sub.hasUrl || sub.url ? '自定义 URL [已脱敏]' : '未配置');
+    const srcMode = sub.sourceType || (sub.cred_id ? 'cred' : 'url');
+    const srcText = srcMode === 'cred' ? `凭据: ${sub.cred_id || '-'}` : (sub.urlMasked || (sub.hasUrl || sub.url ? '自定义 URL [已脱敏]' : '未配置'));
     const count = providersMap[sub.id]?.proxies?.length ?? '-';
     const chk = el('input', { type: 'checkbox', onchange: (e) => { sub.enabled = e.target.checked; setDirty(true); } });
     chk.checked = sub.enabled !== false;
-    list.appendChild(el('div', { className: 'list-item' }, [
-      el('div', {}, [el('b', {}, `${sub.name || sub.id} (${sub.id})`), el('div', { className: 'meta' }, `${srcText} · 节点数: ${count}`)]),
-      el('div', { className: 'inline-form' }, [
-        el('label', { className: 'chk' }, [chk, '启用']),
-        el('button', { className: 'btn small secondary', onclick: async () => {
-          try {
+    const tags = [
+      sub.prefix ? el('span', { className: 'badge' }, `前缀: ${sub.prefix}`) : null,
+      sub.filter ? el('span', { className: 'badge' }, `包含: ${sub.filter}`) : null,
+      sub.exclude_filter ? el('span', { className: 'badge' }, `排除: ${sub.exclude_filter}`) : null
+    ].filter(Boolean);
+
+    const card = el('div', { className: 'list-item sub-item-col' }, [
+      el('div', { className: 'sub-item-head' }, [
+        el('div', {}, [
+          el('b', {}, `${sub.name || sub.id} (${sub.id})`),
+          el('div', { className: 'meta' }, `${srcText} · 间隔: ${sub.interval || 3600}s · 节点数: ${count}`),
+          tags.length ? el('div', { className: 'inline-form mt' }, tags) : null
+        ]),
+        el('div', { className: 'inline-form' }, [
+          el('label', { className: 'chk' }, [chk, '启用']),
+          el('button', { className: 'btn small secondary', onclick: () => { editingSubId = editingSubId === sub.id ? null : sub.id; renderSubs(); } }, editingSubId === sub.id ? '收起' : '编辑'),
+          el('button', { className: 'btn small secondary', onclick: () => runAction(null, async () => {
             await api('/api/providers/refresh', { method: 'POST', body: JSON.stringify({ type: 'proxies', id: sub.id }) });
             showToast(`已刷新 ${sub.id}`, 'ok');
-            loadAll(false);
-          } catch (e) { showToast(`刷新失败: ${e.message}`, 'err'); }
-        } }, '🔄'),
-        el('button', { className: 'btn small danger', onclick: () => { currentConfig.subscriptions.splice(idx, 1); setDirty(true); renderSubs(); } }, '删除')
+          }, false) }, '🔄'),
+          el('button', { className: 'btn small danger', onclick: () => { currentConfig.subscriptions.splice(idx, 1); if (editingSubId === sub.id) editingSubId = null; setDirty(true); renderSubs(); } }, '删除')
+        ])
       ])
-    ]));
+    ]);
+
+    if (editingSubId === sub.id) {
+      const inpName = el('input', { value: sub.name || '', placeholder: '订阅名称' });
+      const selSrc = el('select', {}, [el('option', { value: 'cred' }, 'device-ctx 凭据'), el('option', { value: 'url' }, '订阅 URL')]);
+      selSrc.value = srcMode;
+      const inpCred = el('input', { value: sub.cred_id || '', placeholder: '凭据 ID (如 sublink-52oranges)' });
+      const inpField = el('input', { value: sub.field || 'secret', placeholder: '字段名 (默认 secret)' });
+      const inpUrl = el('input', { value: sub.url || '', placeholder: sub.hasUrl ? '留空保留原订阅链接，输入新 URL 即替换' : 'https://...' });
+      const credBox = el('div', { className: 'inline-form' }, [inpCred, inpField]);
+      const urlBox = el('div', { className: 'inline-form' }, [inpUrl]);
+      const syncSrcVis = () => {
+        credBox.classList.toggle('hidden', selSrc.value !== 'cred');
+        urlBox.classList.toggle('hidden', selSrc.value !== 'url');
+      };
+      selSrc.onchange = syncSrcVis;
+      syncSrcVis();
+
+      const inpInterval = el('input', { type: 'number', min: 60, value: String(sub.interval || 3600), placeholder: '间隔秒数 (>=60)' });
+      const quickIntervals = [[3600, '1小时'], [21600, '6小时'], [43200, '12小时'], [86400, '24小时']].map(([sec, lbl]) =>
+        el('button', { type: 'button', className: 'chip', onclick: () => { inpInterval.value = String(sec); } }, `${lbl}(${sec})`)
+      );
+      const inpPrefix = el('input', { value: sub.prefix || '', placeholder: hints['subscriptions.prefix']?.hint || '节点前缀可选' });
+      const inpFilter = el('input', { value: sub.filter || '', placeholder: hints['subscriptions.filter']?.hint || '包含正则 (如 香港|日本|新加坡)' });
+      const inpExclude = el('input', { value: sub.exclude_filter || '', placeholder: hints['subscriptions.exclude_filter']?.hint || '排除正则 (如 剩余|到期|官网)' });
+
+      const saveSub = (applyNow) => {
+        const iv = Number(inpInterval.value) || 3600;
+        if (!Number.isInteger(iv) || iv < 60) return showToast('更新间隔必须为 >= 60 的整数秒', 'err');
+        const mode = selSrc.value;
+        if (mode === 'cred' && !inpCred.value.trim()) return showToast('请填写凭据 ID', 'err');
+        if (mode === 'url' && !inpUrl.value.trim() && !sub.hasUrl && !sub.url) return showToast('请填写订阅 URL', 'err');
+        const updated = {
+          ...sub,
+          name: inpName.value.trim() || sub.id,
+          sourceType: mode,
+          interval: iv,
+          prefix: inpPrefix.value.trim(),
+          filter: inpFilter.value.trim(),
+          exclude_filter: inpExclude.value.trim()
+        };
+        if (mode === 'cred') {
+          updated.cred_id = inpCred.value.trim();
+          updated.field = inpField.value.trim() || 'secret';
+          delete updated.url;
+          updated.hasUrl = false;
+        } else {
+          delete updated.cred_id;
+          if (inpUrl.value.trim()) { updated.url = inpUrl.value.trim(); updated.hasUrl = true; }
+        }
+        currentConfig.subscriptions[idx] = updated;
+        editingSubId = null;
+        if (applyNow) {
+          return runAction('正在保存订阅修改并热重载...', async () => {
+            const res = await api('/api/config/apply', { method: 'POST', body: JSON.stringify({ config: collectConfigFromUi() }) });
+            renderStepsBar(res.steps);
+            showToast(`已保存并应用订阅 ${updated.id}`, 'ok');
+          }, true);
+        }
+        setDirty(true);
+        renderSubs();
+      };
+
+      card.appendChild(el('div', { className: 'inline-edit-box' }, [
+        el('div', { className: 'inline-form' }, [inpName, selSrc]),
+        credBox,
+        urlBox,
+        el('div', { className: 'inline-form' }, [inpInterval, ...quickIntervals]),
+        el('div', { className: 'inline-form' }, [inpPrefix, inpFilter, inpExclude]),
+        el('div', { className: 'inline-form' }, [
+          el('button', { className: 'btn small secondary', onclick: () => saveSub(false) }, '保存修改'),
+          el('button', { className: 'btn small primary', onclick: () => saveSub(true) }, '保存并立即应用'),
+          el('button', { className: 'btn small secondary', onclick: () => { editingSubId = null; renderSubs(); } }, '取消')
+        ])
+      ]));
+    }
+    list.appendChild(card);
   }
 }
 
@@ -255,13 +375,13 @@ function renderLogs() {
   }
 }
 
-function fillUiFromConfig(cfg) {
+function fillUiFromConfig(cfg, { resetBaseline = true } = {}) {
   currentConfig = cfg;
-  savedConfig = structuredClone(cfg);
-  renderChoiceCards('overviewTakeoverCards', schema?.takeoverModes, cfg.takeover_mode, (id) => { currentConfig.takeover_mode = id; setDirty(true); fillUiFromConfig(currentConfig); });
-  renderChoiceCards('ingressTakeoverCards', schema?.takeoverModes, cfg.takeover_mode, (id) => { currentConfig.takeover_mode = id; setDirty(true); fillUiFromConfig(currentConfig); }, true);
-  renderChoiceCards('overviewProfileCards', schema?.profileModes, cfg.profile_mode, (id) => { currentConfig.profile_mode = id; setDirty(true); fillUiFromConfig(currentConfig); });
-  renderChoiceCards('tunStackCards', schema?.tunStacks, cfg.tun?.stack || 'gvisor', (id) => { currentConfig.tun = { ...(currentConfig.tun || {}), stack: id }; setDirty(true); fillUiFromConfig(currentConfig); }, true);
+  if (resetBaseline) savedConfig = structuredClone(cfg);
+  renderChoiceCards('overviewTakeoverCards', schema?.takeoverModes, cfg.takeover_mode, (id) => { currentConfig.takeover_mode = id; setDirty(true); fillUiFromConfig(currentConfig, { resetBaseline: false }); });
+  renderChoiceCards('ingressTakeoverCards', schema?.takeoverModes, cfg.takeover_mode, (id) => { currentConfig.takeover_mode = id; setDirty(true); fillUiFromConfig(currentConfig, { resetBaseline: false }); }, true);
+  renderChoiceCards('overviewProfileCards', schema?.profileModes, cfg.profile_mode, (id) => { currentConfig.profile_mode = id; setDirty(true); fillUiFromConfig(currentConfig, { resetBaseline: false }); });
+  renderChoiceCards('tunStackCards', schema?.tunStacks, cfg.tun?.stack || 'gvisor', (id) => { currentConfig.tun = { ...(currentConfig.tun || {}), stack: id }; setDirty(true); fillUiFromConfig(currentConfig, { resetBaseline: false }); }, true);
 
   renderRuleLayers();
   $('inpTunMtu').value = cfg.tun?.mtu || 1400;
@@ -293,9 +413,6 @@ function fillUiFromConfig(cfg) {
   $('txtShareLinks').value = (cfg.share_links || []).map((x) => (typeof x === 'string' ? x : x.uri || '')).filter(Boolean).join('\n');
 
   document.querySelectorAll('[data-hint]').forEach((h) => { h.textContent = schema?.fieldHints?.[h.dataset.hint]?.hint || ''; });
-  ['txtBypassProcs', 'txtOfficeProcs', 'txtCustomDirect', 'txtCustomProxy', 'txtCustomOffice', 'txtOfficeDomains', 'txtFeishuDomains'].forEach((id) => {
-    $(id)?.addEventListener('input', () => setDirty(true));
-  });
   renderListeners();
   renderSubs();
   renderPipeline();
@@ -409,6 +526,10 @@ $('btnClearLogs').onclick = () => { liveLogs.length = 0; errorLogCount = 0; $('e
 $('logLevelFilter').onchange = renderLogs;
 $('logKeywordFilter').oninput = renderLogs;
 
+$('ruleLayersBox').addEventListener('input', (e) => {
+  if (e.target && e.target.tagName === 'TEXTAREA') setDirty(true);
+});
+
 ['inpTunMtu', 'chkAllowLan', 'chkBlockQuic', 'chkTunAutoRoute', 'chkTunStrictRoute', 'chkTunGso', 'txtTunRouteExclude', 'txtPublicDns', 'txtProxyDns', 'selEnhancedMode', 'inpDnsListen', 'chkRespectRules', 'chkSnifferEnable', 'chkSnifferForceDns', 'chkSnifferParseIp', 'txtSnifferSkip', 'txtShareLinks'].forEach((id) => {
   $(id)?.addEventListener('input', () => setDirty(true));
   $(id)?.addEventListener('change', () => setDirty(true));
@@ -431,12 +552,20 @@ $('btnAddSub').onclick = () => {
   const id = $('newSubId').value.trim();
   const name = $('newSubName').value.trim() || id;
   const src = $('newSubSource').value.trim();
+  const iv = Number($('newSubInterval').value) || 3600;
   const prefix = $('newSubPrefix').value.trim();
+  const filter = $('newSubFilter').value.trim();
+  const excludeFilter = $('newSubExcludeFilter').value.trim();
   if (!id || !/^[a-zA-Z0-9_-]+$/.test(id) || !src) return showToast('请填写有效订阅 ID 与源', 'err');
+  if (!Number.isInteger(iv) || iv < 60) return showToast('更新间隔必须为 >= 60 的整数秒', 'err');
   if ((currentConfig.subscriptions || []).some((s) => s.id === id)) return showToast(`订阅 ${id} 已存在`, 'err');
   currentConfig.subscriptions = currentConfig.subscriptions || [];
-  currentConfig.subscriptions.push({ id, name, enabled: true, interval: 3600, ...(prefix ? { prefix } : {}), ...(type === 'cred' ? { cred_id: src, field: 'secret' } : { url: src, hasUrl: true }) });
-  $('newSubId').value = ''; $('newSubName').value = ''; $('newSubSource').value = ''; $('newSubPrefix').value = '';
+  currentConfig.subscriptions.push({
+    id, name, enabled: true, sourceType: type, interval: iv,
+    ...(prefix ? { prefix } : {}), ...(filter ? { filter } : {}), ...(excludeFilter ? { exclude_filter: excludeFilter } : {}),
+    ...(type === 'cred' ? { cred_id: src, field: 'secret' } : { url: src, hasUrl: true })
+  });
+  ['newSubId', 'newSubName', 'newSubSource', 'newSubInterval', 'newSubPrefix', 'newSubFilter', 'newSubExcludeFilter'].forEach((k) => { $(k).value = ''; });
   setDirty(true); renderSubs();
 };
 

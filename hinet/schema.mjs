@@ -99,5 +99,9 @@ export const HINET_SCHEMA = {
     feishu_domains: { label: '飞书协同域名', hint: '飞书及关联 CDN 域名后缀，走 🏢 办公内网与 #办公 DNS。' },
     custom: { label: '自定义特调规则', hint: 'P4 最高优自定义域名或 IP-CIDR（direct / proxy / office 三组）。' },
     app_listeners: { label: 'P2 应用专口映射', hint: '为特定端口（如 10820）绑定专属固定出口，不受 WebUI 切组影响。' },
+    'subscriptions.interval': { label: '订阅更新间隔', hint: '内核自动拉取订阅的周期（秒），最小 60 秒，常用 3600（1小时）或 21600（6小时）。', recommended: '3600', range: '>= 60' },
+    'subscriptions.prefix': { label: '节点名称前缀', hint: '自动加在每条节点名称前的标识（如 [A] ），多订阅并行时用于区分来源。' },
+    'subscriptions.filter': { label: '节点包含正则', hint: '仅保留名称匹配该正则的节点（如 香港|日本|新加坡），留空表示全部保留。' },
+    'subscriptions.exclude_filter': { label: '节点排除正则', hint: '过滤掉名称匹配该正则的节点（如 剩余|到期|官网|重置），避免信息节点干扰测速。' },
   },
 };

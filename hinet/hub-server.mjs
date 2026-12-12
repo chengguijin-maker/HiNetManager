@@ -47,9 +47,12 @@ const cleanList = (arr) => [...new Set((arr || []).map((s) => String(s || '').tr
 function sanitizeRulesForClient(cfg) {
   const safe = structuredClone(cfg);
   safe.subscriptions = (safe.subscriptions || []).map((s) => ({
-    id: s.id, name: s.name, enabled: s.enabled, cred_id: s.cred_id || '', field: s.field || 'secret',
+    id: s.id, name: s.name, enabled: s.enabled,
+    sourceType: s.cred_id ? 'cred' : 'url',
+    cred_id: s.cred_id || '', field: s.field || 'secret',
     hasUrl: Boolean(s.url), urlMasked: s.url ? `${s.url.slice(0, 20)}...***` : (s.cred_id ? `cred:${s.cred_id}` : ''),
     interval: s.interval || 3600, prefix: s.prefix || '',
+    filter: s.filter || '', exclude_filter: s.exclude_filter || '',
   }));
   return safe;
 }
@@ -85,17 +88,50 @@ export function mergeEditableRules(existingRaw, patch) {
     if (Array.isArray(next.tun.route_exclude_address)) next.tun.route_exclude_address = cleanList(next.tun.route_exclude_address);
   }
   if (next.sniffer && typeof next.sniffer === 'object' && Array.isArray(next.sniffer.skip_domains)) next.sniffer.skip_domains = cleanList(next.sniffer.skip_domains);
+  if (Array.isArray(next.app_listeners)) {
+    const seenPorts = new Set();
+    next.app_listeners = next.app_listeners.map((x, idx) => {
+      const name = String(x?.name || '').trim();
+      const target = String(x?.target || '').trim();
+      const port = Number(x?.port);
+      if (!name) throw new Error(`app_listeners[${idx}] name 不能为空`);
+      if (!target) throw new Error(`app_listeners[${idx}] target 不能为空`);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`app_listeners[${idx}] port 必须为 1..65535 的整数（当前: ${x?.port}）`);
+      if (seenPorts.has(port)) throw new Error(`app_listeners 端口重复: ${port}`);
+      seenPorts.add(port);
+      return { name, port, protocol: String(x?.protocol || 'mixed'), target, lock_target: x?.lock_target !== false, remark: String(x?.remark || '') };
+    });
+  }
   if (Array.isArray(patch.subscriptions)) {
     const oldMap = new Map((Array.isArray(existingRaw?.subscriptions) ? existingRaw.subscriptions : []).map((s) => [s.id, s]));
     next.subscriptions = patch.subscriptions.map((s) => {
       const prev = oldMap.get(s.id) || {};
-      return {
-        id: String(s.id || 'sub-1'), name: String(s.name || s.id || '订阅'), enabled: s.enabled !== false,
-        cred_id: s.cred_id !== undefined ? String(s.cred_id) : String(prev.cred_id || ''),
-        field: s.field || prev.field || 'secret',
-        ...(s.url ? { url: String(s.url) } : (prev.url ? { url: prev.url } : {})),
-        interval: Number(s.interval) || 3600, ...(s.prefix ? { prefix: String(s.prefix) } : {}),
+      const rawInt = (s.interval === undefined || s.interval === null || s.interval === '') ? 3600 : Number(s.interval);
+      if (!Number.isInteger(rawInt) || rawInt < 60) throw new Error(`订阅 ${s.id || ''} interval 必须为 >= 60 的整数（当前: ${s.interval}）`);
+      const newUrl = s.url !== undefined ? String(s.url).trim() : '';
+      const newCredId = s.cred_id !== undefined ? String(s.cred_id).trim() : '';
+      const useCred = s.sourceType === 'cred' || (!s.sourceType && Boolean(newCredId) && !newUrl) || (!s.sourceType && s.cred_id === undefined && !newUrl && Boolean(prev.cred_id));
+      const useUrl = s.sourceType === 'url' || (!s.sourceType && Boolean(newUrl));
+      const base = {
+        id: String(s.id || 'sub-1'), name: String(s.name || s.id || '订阅').trim() || String(s.id || '订阅'), enabled: s.enabled !== false,
+        interval: rawInt,
+        ...(s.prefix !== undefined ? (String(s.prefix).trim() ? { prefix: String(s.prefix) } : {}) : (prev.prefix ? { prefix: String(prev.prefix) } : {})),
+        ...(s.filter !== undefined ? (String(s.filter).trim() ? { filter: String(s.filter).trim() } : {}) : (prev.filter ? { filter: String(prev.filter) } : {})),
+        ...(s.exclude_filter !== undefined ? (String(s.exclude_filter).trim() ? { exclude_filter: String(s.exclude_filter).trim() } : {}) : (prev.exclude_filter ? { exclude_filter: String(prev.exclude_filter) } : {})),
       };
+      if (useUrl) {
+        const finalUrl = newUrl || String(prev.url || '').trim();
+        if (!finalUrl) throw new Error(`订阅 ${base.id} 使用 URL 来源时必须填写订阅链接`);
+        return { ...base, cred_id: '', field: 'secret', url: finalUrl };
+      }
+      if (useCred) {
+        const finalCred = s.cred_id !== undefined ? newCredId : String(prev.cred_id || '').trim();
+        if (!finalCred) throw new Error(`订阅 ${base.id} 使用凭据来源时必须填写凭据 ID`);
+        return { ...base, cred_id: finalCred, field: String(s.field || prev.field || 'secret').trim() || 'secret' };
+      }
+      const fallbackUrl = String(prev.url || '').trim();
+      if (!fallbackUrl) throw new Error(`订阅 ${base.id} 必须配置凭据 ID 或订阅 URL`);
+      return { ...base, cred_id: '', field: 'secret', url: fallbackUrl };
     });
   }
   return next;
