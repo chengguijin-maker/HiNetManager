@@ -895,3 +895,67 @@ test('v4.0: subscriptions filter/exclude_filter emit to proxy-providers and merg
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('mergeEditableRules shallow-merges tun/dns/sniffer/custom and preserves tun.disable_icmp_forwarding', async () => {
+  const existing = {
+    tun: { enable: true, stack: 'mixed', mtu: 1400, disable_icmp_forwarding: true },
+    dns: { enhanced_mode: 'redir-host', listen: '127.0.0.1:15353', public_nameservers: ['223.5.5.5'] },
+    sniffer: { enable: true, skip_domains: ['Mijia Cloud'] },
+    custom: { direct: ['52oranges.com'], proxy: [], office: [] },
+  };
+
+  // 1. patch.tun 省略 disable_icmp_forwarding 时保留原值 true；patch.dns 省略 listen 时保留 listen
+  const merged1 = mergeEditableRules(existing, {
+    tun: { mtu: 1450 },
+    dns: { public_nameservers: ['119.29.29.29'] },
+  });
+  assert.equal(merged1.tun.mtu, 1450);
+  assert.equal(merged1.tun.disable_icmp_forwarding, true);
+  assert.equal(merged1.dns.listen, '127.0.0.1:15353');
+  assert.deepEqual(merged1.dns.public_nameservers, ['119.29.29.29']);
+
+  // 2. 显式传入 disable_icmp_forwarding: false 时允许关闭
+  const merged2 = mergeEditableRules(existing, { tun: { disable_icmp_forwarding: false } });
+  assert.equal(merged2.tun.disable_icmp_forwarding, false);
+
+  // 3. 两侧均未提供 disable_icmp_forwarding 时默认保底 true
+  const merged3 = mergeEditableRules({ tun: { mtu: 1400 } }, { tun: { stack: 'gvisor' } });
+  assert.equal(merged3.tun.disable_icmp_forwarding, true);
+  assert.equal(merged3.tun.mtu, 1400);
+
+  // 4. Schema 与 WebUI 完整暴露 tun.disable_icmp_forwarding
+  const { HINET_SCHEMA } = await import('../schema.mjs');
+  assert.ok(HINET_SCHEMA.fieldHints['tun.disable_icmp_forwarding']);
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'hub-ui', 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'hub-ui', 'app.js'), 'utf8');
+  assert.match(html, /chkTunDisableIcmp/);
+  assert.match(html, /disable_icmp_forwarding/);
+  assert.match(appJs, /chkTunDisableIcmp/);
+  assert.match(appJs, /disable_icmp_forwarding/);
+});
+
+test('cmdSpawnDetached spawns process, writes log, and removes spec file', async () => {
+  const { cmdSpawnDetached } = await import('../core/lifecycle.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-spawn-'));
+  try {
+    const specPath = path.join(tmpDir, 'spec.json');
+    const logFile = path.join(tmpDir, 'logs', 'child.log');
+    fs.writeFileSync(specPath, JSON.stringify({
+      binPath: process.execPath,
+      args: ['-e', 'console.log("spawn-detached-ok")'],
+      logFile,
+      safePaths: tmpDir,
+    }), 'utf8');
+    const res = cmdSpawnDetached(specPath);
+    assert.equal(res.ok, true);
+    assert.ok(Number.isInteger(res.pid) && res.pid > 0);
+    assert.equal(fs.existsSync(specPath), false);
+    for (let i = 0; i < 20; i += 1) {
+      if (fs.existsSync(logFile) && fs.readFileSync(logFile, 'utf8').includes('spawn-detached-ok')) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.match(fs.readFileSync(logFile, 'utf8'), /spawn-detached-ok/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -68,6 +68,8 @@
               <label class="chk"><input type="checkbox" id="chkTunAutoRoute" /> auto_route 自动接管路由</label>
               <label class="chk"><input type="checkbox" id="chkTunStrictRoute" /> strict_route 严格路由</label>
               <label class="chk"><input type="checkbox" id="chkTunGso" /> gso 通用分段卸载</label>
+              <label class="chk"><input type="checkbox" id="chkTunDisableIcmp" /> disable_icmp_forwarding 禁用 TUN Raw ICMP 转发（防双网卡自环）</label>
+              <small class="hint" data-hint="tun.disable_icmp_forwarding"></small>
               <label class="mt">TUN 路由排除段 (route_exclude_address)<textarea id="txtTunRouteExclude" rows="4"></textarea></label>
             </div>
             <div class="card">

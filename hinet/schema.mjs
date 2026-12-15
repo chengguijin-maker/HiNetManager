@@ -85,6 +85,7 @@ export const HINET_SCHEMA = {
     'tun.stack': { label: 'TUN 协议栈', hint: 'mixed 为 TCP 内核态+UDP 用户态，推荐默认；遇奇异丢包可切 gvisor。', recommended: 'mixed' },
     'tun.mtu': { label: 'TUN MTU', hint: '设为 1400 可避开 WSL2 mirrored 9000 Jumbo Frame 黑洞丢包。', recommended: '1400', range: '1280–1500' },
     'tun.strict_route': { label: '严格路由', hint: '开启后阻止绕过 TUN 的默认路由，双网卡办公环境下建议关闭以免断内网。', recommended: '关闭 (false)' },
+    'tun.disable_icmp_forwarding': { label: '禁用 TUN Raw ICMP 转发', hint: '双网卡关闭 auto_detect_interface 时必须开启，防止公网 ICMP 回灌 Meta TUN 引发自环高 CPU（私网 Ping 经 route_exclude_address 直连不受影响）。', recommended: '开启 (true)' },
     'tun.route_exclude_address': { label: 'TUN 排除网段', hint: '不进 TUN 的 CIDR（含回环、私网、CGNAT 100.64.0.0/10、组播）。' },
     'dns.public_nameservers': { label: '国内公网 DNS', hint: '用于解析国内域名与直连节点，自动绑定公网网卡后缀 #NET。' },
     'dns.proxy_nameservers': { label: '海外防投毒 DoH', hint: '通过 🚀 海外代理转发的纯 IP DoH，防止海外域名 DNS 污染。' },

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { applyPortOffset, generateConfig, getDefaultPaths, loadNetworkFacts, loadRulesFile, parseGenArgs } from './config.mjs';
 import {
   cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs, execFileAsync, filterOrphanPids,
-  findWinHiNetPid, inspectFileFreshness, inspectWinBatchAsync, isPidAlive, isWinAdmin,
+  findWinHiNetPid, findWinHubPid, inspectFileFreshness, inspectWinBatchAsync, isPidAlive, isWinAdmin,
   killWinProcessTree, listWinHiNetProcesses, probeTcpPort, querySysProxyAsync,
   resolveGsudoPath, resolveRuntimeDir, sleep,
 } from './sys.mjs';
@@ -242,6 +242,28 @@ export function decideKernelStartAction({ apiOk = false, winPid = null, pidFileS
 
 export const getDesktopSpawnOptions = (minimized = false) => ({ detached: true, stdio: 'ignore', windowsHide: Boolean(minimized) });
 
+export function cmdSpawnDetached(specPath) {
+  if (!specPath || !fs.existsSync(specPath)) throw new Error(`未找到提权启动描述文件: ${specPath}`);
+  let spec = null;
+  try {
+    spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+  } finally {
+    try { fs.rmSync(specPath, { force: true }); } catch {}
+  }
+  const args = Array.isArray(spec.args) ? spec.args : ['-d', spec.workDir, '-f', spec.configPath];
+  fs.mkdirSync(path.dirname(spec.logFile), { recursive: true });
+  const outFd = fs.openSync(spec.logFile, 'a');
+  const child = spawn(spec.binPath, args, {
+    detached: true,
+    stdio: ['ignore', outFd, outFd],
+    windowsHide: true,
+    env: { ...process.env, ...(spec.safePaths ? { SAFE_PATHS: spec.safePaths } : {}) },
+  });
+  child.unref();
+  fs.closeSync(outFd);
+  return { ok: true, pid: child.pid };
+}
+
 async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foreground, noHub) {
   const safePaths = buildSafePaths(rt, genOpts);
   const env = { ...process.env, SAFE_PATHS: safePaths };
@@ -249,18 +271,22 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
   const gsudoPath = resolveGsudoPath();
   const rulesCfg = loadRulesFile(genOpts.rulesFile || rt.rulesFile);
   const needsElevation = !rt.sandbox && !genOpts.forceDisableTun && process.platform === 'win32' && rulesCfg.tun?.enable && !isWinAdmin();
-  if (needsElevation && !gsudoPath) throw new Error('已启用 Windows Wintun TUN 模式但缺少管理员权限，且未找到 gsudo');
 
   fs.mkdirSync(rt.logDir, { recursive: true });
-  const outFd = fs.openSync(rt.logFile, 'a');
   let childPid = null;
   if (needsElevation) {
-    const sc = spawn(gsudoPath, ['--direct', binPath, '-d', rt.workDir, '-f', configPath], { detached: true, stdio: ['ignore', outFd, outFd], windowsHide: true, env });
-    sc.unref();
-    fs.closeSync(outFd);
+    fs.mkdirSync(rt.tmpDir, { recursive: true });
+    const specPath = path.join(rt.tmpDir, `elevated-launch-${process.pid}.json`);
+    fs.writeFileSync(specPath, JSON.stringify({ binPath, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths }), 'utf8');
+    const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
+    const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const psCmd = `Start-Process -FilePath ${q(process.execPath)} -ArgumentList @(${q(ctlScript)},'__spawn-detached',${q(specPath)}) -Verb RunAs -WindowStyle Hidden -Wait`;
+    const er = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    if (er.status !== 0 && fs.existsSync(specPath)) try { fs.rmSync(specPath, { force: true }); } catch {}
     const dl = Date.now() + 8000;
     while (Date.now() < dl && !childPid) { childPid = findWinHiNetPid(Number(String(effectiveCtl).split(':')[1]) || 19090); if (!childPid) await sleep(250); }
   } else {
+    const outFd = fs.openSync(rt.logFile, 'a');
     const c = spawn(binPath, ['-d', rt.workDir, '-f', configPath], { detached: !foreground, stdio: ['ignore', outFd, outFd], windowsHide: true, env });
     if (!foreground) c.unref();
     fs.closeSync(outFd);
@@ -332,7 +358,7 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough, rt =
       const shutdown = async () => { if (hubHandle) await hubHandle.close().catch(() => {}); process.exit(0); };
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);
-      while (isPidAlive(realPid)) await sleep(2000);
+      while (isPidAlive(realPid)) await sleep(500);
       process.exit(0);
     }
     return result;
@@ -351,13 +377,13 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough, rt =
     const shutdown = async () => { if (hubHandle) await hubHandle.close().catch(() => {}); if (process.platform === 'win32') killWinProcessTree(childPid, resolveGsudoPath()); else try { process.kill(childPid, 'SIGTERM'); } catch {} process.exit(0); };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
-    while (isPidAlive(childPid)) await sleep(2000);
+    while (isPidAlive(childPid)) await sleep(500);
     process.exit(1);
   }
   return result;
 }
 
-export async function cmdStop(rt = getRuntimePaths(), passThrough = []) {
+export async function cmdStop(rt = getRuntimePaths(), passThrough = [], hubPort = DEFAULT_HUB_PORT) {
   const genOpts = parseGenArgs(passThrough);
   const pidState = readSinglePidFile(rt.pidFile);
   let stopped = false;
@@ -370,7 +396,28 @@ export async function cmdStop(rt = getRuntimePaths(), passThrough = []) {
     cleanupOrphanWinHiNetProcesses([], resolveGsudoPath());
     if (process.platform === 'win32') disableSysProxy(`127.0.0.1:${genOpts.portMixed}`);
   }
-  return { ok: true, action: 'stop', stopped, pid: pidState?.pid ?? null };
+
+  let hubStopped = false;
+  const hubPidState = readSinglePidFile(rt.hubPidFile);
+  if (hubPidState?.alive && hubPidState.pid !== process.pid) {
+    if (process.platform === 'win32') hubStopped = killWinProcessTree(hubPidState.pid, resolveGsudoPath());
+    else { try { process.kill(hubPidState.pid, 'SIGTERM'); hubStopped = true; } catch {} }
+  }
+  if (fs.existsSync(rt.hubPidFile)) fs.rmSync(rt.hubPidFile, { force: true });
+
+  if (!rt.sandbox && process.platform === 'win32') {
+    const deadline = Date.now() + 1500;
+    let hubPid = findWinHubPid(hubPort);
+    while (hubPid && hubPid !== process.pid && Date.now() < deadline) {
+      await sleep(200);
+      hubPid = findWinHubPid(hubPort);
+    }
+    if (hubPid && hubPid !== process.pid) {
+      hubStopped = killWinProcessTree(hubPid, resolveGsudoPath()) || hubStopped;
+      await sleep(300);
+    }
+  }
+  return { ok: true, action: 'stop', stopped, pid: pidState?.pid ?? null, hubStopped };
 }
 
 export async function cmdStatus(passThrough = [], overrideCtl = null, rt = getRuntimePaths(), hubPort = DEFAULT_HUB_PORT) {

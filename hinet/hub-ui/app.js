@@ -390,6 +390,7 @@ function fillUiFromConfig(cfg, { resetBaseline = true } = {}) {
   $('chkTunAutoRoute').checked = cfg.tun?.auto_route !== false;
   $('chkTunStrictRoute').checked = Boolean(cfg.tun?.strict_route);
   $('chkTunGso').checked = Boolean(cfg.tun?.gso);
+  $('chkTunDisableIcmp').checked = cfg.tun?.disable_icmp_forwarding !== false;
   $('txtTunRouteExclude').value = (cfg.tun?.route_exclude_address || []).join('\n');
 
   $('txtBypassProcs').value = (cfg.bypass_processes || []).join('\n');
@@ -428,7 +429,7 @@ function collectConfigFromUi() {
   currentConfig.custom = { direct: splitLines($('txtCustomDirect').value), proxy: splitLines($('txtCustomProxy').value), office: splitLines($('txtCustomOffice').value) };
   currentConfig.share_links = splitLines($('txtShareLinks').value);
   currentConfig.dns = { ...(currentConfig.dns || {}), public_nameservers: splitLines($('txtPublicDns').value), proxy_nameservers: splitLines($('txtProxyDns').value), enhanced_mode: $('selEnhancedMode').value, respect_rules: $('chkRespectRules').checked, listen: $('inpDnsListen').value.trim() || '127.0.0.1:15353' };
-  currentConfig.tun = { ...(currentConfig.tun || {}), mtu: Number($('inpTunMtu').value) || 1400, auto_route: $('chkTunAutoRoute').checked, strict_route: $('chkTunStrictRoute').checked, gso: $('chkTunGso').checked, route_exclude_address: splitLines($('txtTunRouteExclude').value) };
+  currentConfig.tun = { ...(currentConfig.tun || {}), mtu: Number($('inpTunMtu').value) || 1400, auto_route: $('chkTunAutoRoute').checked, strict_route: $('chkTunStrictRoute').checked, gso: $('chkTunGso').checked, disable_icmp_forwarding: $('chkTunDisableIcmp').checked, route_exclude_address: splitLines($('txtTunRouteExclude').value) };
   currentConfig.sniffer = { ...(currentConfig.sniffer || {}), enable: $('chkSnifferEnable').checked, force_dns_mapping: $('chkSnifferForceDns').checked, parse_pure_ip: $('chkSnifferParseIp').checked, skip_domains: splitLines($('txtSnifferSkip').value) };
   return currentConfig;
 }
@@ -530,7 +531,7 @@ $('ruleLayersBox').addEventListener('input', (e) => {
   if (e.target && e.target.tagName === 'TEXTAREA') setDirty(true);
 });
 
-['inpTunMtu', 'chkAllowLan', 'chkBlockQuic', 'chkTunAutoRoute', 'chkTunStrictRoute', 'chkTunGso', 'txtTunRouteExclude', 'txtPublicDns', 'txtProxyDns', 'selEnhancedMode', 'inpDnsListen', 'chkRespectRules', 'chkSnifferEnable', 'chkSnifferForceDns', 'chkSnifferParseIp', 'txtSnifferSkip', 'txtShareLinks'].forEach((id) => {
+['inpTunMtu', 'chkAllowLan', 'chkBlockQuic', 'chkTunAutoRoute', 'chkTunStrictRoute', 'chkTunGso', 'chkTunDisableIcmp', 'txtTunRouteExclude', 'txtPublicDns', 'txtProxyDns', 'selEnhancedMode', 'inpDnsListen', 'chkRespectRules', 'chkSnifferEnable', 'chkSnifferForceDns', 'chkSnifferParseIp', 'txtSnifferSkip', 'txtShareLinks'].forEach((id) => {
   $(id)?.addEventListener('input', () => setDirty(true));
   $(id)?.addEventListener('change', () => setDirty(true));
 });

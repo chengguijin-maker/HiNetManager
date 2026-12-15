@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateConfig, parseGenArgs } from './core/config.mjs';
 import {
-  buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox, cmdDoctor, cmdStatus,
+  buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox, cmdDoctor, cmdSpawnDetached, cmdStatus,
   cmdStop, cmdStart, cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot,
   decideKernelStartAction, filterOrphanPids, getDesktopSpawnOptions, getRuntimePaths,
   listSnapshots, listWinHiNetProcesses, resolveBinaryPath, restoreSnapshotFiles,
@@ -14,7 +14,7 @@ import {
 } from './core/lifecycle.mjs';
 
 export {
-  buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox, cmdDoctor, cmdStatus,
+  buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox, cmdDoctor, cmdSpawnDetached, cmdStatus,
   cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot, decideKernelStartAction,
   filterOrphanPids, getDesktopSpawnOptions, getRuntimePaths, listSnapshots,
   listWinHiNetProcesses, resolveBinaryPath, restoreSnapshotFiles, runDryRun, safeApplyAndReload,
@@ -58,6 +58,7 @@ async function main() {
     const act = pass[0] && !pass[0].startsWith('-') ? pass.shift() : 'status';
     out = await cmdDevSandbox(act, explicitBin, pass);
   } else if (sub === 'desktop') out = await cmdDesktop(pass);
+  else if (sub === '__spawn-detached') out = cmdSpawnDetached(pass[0]);
   else if (sub === 'gen-config') {
     const genOpts = parseGenArgs(pass);
     const { summary } = await generateConfig({ ...genOpts, out: genOpts.out || rt.configFile });

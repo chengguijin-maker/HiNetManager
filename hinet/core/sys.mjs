@@ -148,11 +148,18 @@ export function cleanupOrphanWinHiNetProcesses(keepPids = [], gsudoPath = resolv
   if (process.platform !== 'win32') return { ok: true, skipped: true, killed: [] };
   const orphans = filterOrphanPids(listWinHiNetProcesses(), keepPids);
   if (orphans.length === 0) return { ok: true, killed: [] };
-  const psCmd = `Stop-Process -Id ${orphans.join(',')} -Force -ErrorAction SilentlyContinue`;
-  const useSudo = !isWinAdmin() && Boolean(gsudoPath);
-  spawnSync(useSudo ? gsudoPath : 'powershell', useSudo ? ['powershell', '-NoProfile', '-Command', psCmd] : ['-NoProfile', '-Command', psCmd], {
-    encoding: 'utf8', windowsHide: true, timeout: 8000,
-  });
+  if (isWinAdmin()) {
+    const pidArgs = orphans.flatMap((id) => ['/PID', String(id)]);
+    spawnSync('taskkill', [...pidArgs, '/F'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+  } else {
+    const pidList = orphans.map((id) => `'/PID','${id}'`).join(',');
+    const ps = `Start-Process -FilePath 'taskkill.exe' -ArgumentList @(${pidList},'/F') -Verb RunAs -WindowStyle Hidden -Wait`;
+    const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    if (r.status !== 0 && gsudoPath) {
+      const psCmd = `Stop-Process -Id ${orphans.join(',')} -Force -ErrorAction SilentlyContinue`;
+      spawnSync(gsudoPath, ['powershell', '-NoProfile', '-Command', psCmd], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    }
+  }
   return { ok: true, killed: orphans };
 }
 
@@ -161,6 +168,9 @@ export function killWinProcessTree(pid, gsudoPath = resolveGsudoPath()) {
   if (!Number.isInteger(n) || n <= 0) return false;
   const r = spawnSync('taskkill', ['/PID', String(n), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   if (r.status === 0 || !isPidAlive(n)) return true;
+  const ps = `Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID','${n}','/T','/F') -Verb RunAs -WindowStyle Hidden -Wait`;
+  const pr = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  if (pr.status === 0 || !isPidAlive(n)) return true;
   if (gsudoPath) {
     const sr = spawnSync(gsudoPath, ['taskkill', '/PID', String(n), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
     return sr.status === 0 || !isPidAlive(n);
@@ -176,6 +186,15 @@ export function findWinHiNetPid(ctlPort = 19090) {
   if (process.platform !== 'win32') return null;
   const portNum = Number(ctlPort) || 19090;
   const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
+  const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  const pid = Number((res.stdout || '').trim());
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
+}
+
+export function findWinHubPid(hubPort = 19091) {
+  if (process.platform !== 'win32') return null;
+  const portNum = Number(hubPort) || 19091;
+  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$c=(Get-CimInstance Win32_Process -Filter "ProcessId=$p" -EA SilentlyContinue|Select -Expand CommandLine);if($c -match 'hinet-ctl\\.mjs|hub-server\\.mjs'){$p}}`;
   const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   const pid = Number((res.stdout || '').trim());
   return Number.isInteger(pid) && pid > 0 ? pid : null;

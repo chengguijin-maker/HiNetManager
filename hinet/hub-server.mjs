@@ -59,8 +59,18 @@ function sanitizeRulesForClient(cfg) {
 
 export function mergeEditableRules(existingRaw, patch) {
   const next = structuredClone(existingRaw || {});
-  for (const k of ['takeover_mode', 'profile_mode', 'block_quic_on_proxy', 'allow_lan', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'custom', 'app_listeners', 'dns', 'sniffer', 'tun']) {
+  for (const k of ['takeover_mode', 'profile_mode', 'block_quic_on_proxy', 'allow_lan', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
     if (patch[k] !== undefined) next[k] = patch[k];
+  }
+  for (const k of ['custom', 'dns', 'sniffer', 'tun']) {
+    if (patch[k] !== undefined) {
+      if (patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k])) {
+        const prevObj = existingRaw?.[k] && typeof existingRaw[k] === 'object' && !Array.isArray(existingRaw[k]) ? existingRaw[k] : {};
+        next[k] = { ...prevObj, ...patch[k] };
+      } else {
+        next[k] = patch[k];
+      }
+    }
   }
   for (const k of ['office_domains', 'feishu_domains', 'bypass_processes', 'office_processes', 'share_links']) {
     if (Array.isArray(next[k])) next[k] = cleanList(next[k]);
@@ -84,6 +94,9 @@ export function mergeEditableRules(existingRaw, patch) {
       if (!Number.isInteger(mtu) || mtu < 1200 || mtu > 1500) throw new Error(`tun.mtu 必须为 1200..1500 的整数（当前: ${next.tun.mtu}）`);
       next.tun.mtu = mtu;
     }
+    next.tun.disable_icmp_forwarding = next.tun.disable_icmp_forwarding === undefined
+      ? (existingRaw?.tun?.disable_icmp_forwarding !== false)
+      : Boolean(next.tun.disable_icmp_forwarding);
     if (Array.isArray(next.tun.dns_hijack)) next.tun.dns_hijack = cleanList(next.tun.dns_hijack);
     if (Array.isArray(next.tun.route_exclude_address)) next.tun.route_exclude_address = cleanList(next.tun.route_exclude_address);
   }

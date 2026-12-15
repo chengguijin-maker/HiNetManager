@@ -44,10 +44,21 @@ function main() {
   if (opts.help) { console.log('用法: node hinet/deploy-win.mjs [--target <dir>] [--win-cache <dir>] [--src-cache <dir>] [--wintun <path>]'); return; }
 
   const deployedFiles = [];
-  const cp = (src, dst, optional = false) => {
+  const changedJsOrHubFiles = [];
+  const cp = (src, dst, optional = false, trackRestart = false) => {
     if (optional && !fs.existsSync(src)) return;
-    copyFileEnsure(src, dst);
+    const status = copyFileEnsure(src, dst);
     deployedFiles.push(dst);
+    if (trackRestart && status === 'copied') changedJsOrHubFiles.push(dst);
+  };
+  const syncDirTracked = (srcDir, dstDir) => {
+    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const s = path.join(srcDir, ent.name);
+      const d = path.join(dstDir, ent.name);
+      if (ent.isDirectory()) syncDirTracked(s, d);
+      else if (copyFileEnsure(s, d) === 'copied') changedJsOrHubFiles.push(d);
+    }
+    deployedFiles.push(dstDir);
   };
 
   cp(path.join(REPO_ROOT, 'bin', 'HiNetManager.exe'), path.join(opts.target, 'bin', 'HiNetManager.exe'));
@@ -65,15 +76,12 @@ function main() {
   deployedFiles.push(path.join(opts.target, 'node_modules'));
 
   for (const name of ['hinet-ctl.mjs', 'gen-config.mjs', 'hinet-rules.yaml', 'sysproxy.mjs', 'hub-server.mjs', 'schema.mjs', 'verify-routing-cases.mjs']) {
-    cp(path.join(__dirname, name), path.join(opts.target, 'hinet', name));
+    cp(path.join(__dirname, name), path.join(opts.target, 'hinet', name), false, name.endsWith('.mjs'));
   }
   cp(path.join(__dirname, 'tests', 'routing-cases.yaml'), path.join(opts.target, 'hinet', 'tests', 'routing-cases.yaml'));
 
   for (const dirName of ['core', 'hub-ui']) {
-    const src = path.join(__dirname, dirName);
-    const dst = path.join(opts.target, 'hinet', dirName);
-    fs.cpSync(src, dst, { recursive: true, force: true });
-    deployedFiles.push(dst);
+    syncDirTracked(path.join(__dirname, dirName), path.join(opts.target, 'hinet', dirName));
   }
 
   const uiSrc = path.join(opts.srcCache, 'ui');
@@ -89,7 +97,16 @@ function main() {
     cp(path.join(opts.srcCache, g), path.join(opts.winCache, g), true);
   }
 
-  console.log(JSON.stringify({ ok: true, target: opts.target, winCache: opts.winCache, deployedFiles }, null, 2));
+  const restartRequired = changedJsOrHubFiles.length > 0;
+  console.log(JSON.stringify({
+    ok: true,
+    target: opts.target,
+    winCache: opts.winCache,
+    restartRequired,
+    ...(restartRequired ? { hint: 'JS/Hub 文件已更新，请执行 hinet-service.mjs restart（仅 reload 不会刷新常驻 19091 Hub 进程）' } : {}),
+    changedJsOrHubFiles,
+    deployedFiles,
+  }, null, 2));
 }
 
 main();
