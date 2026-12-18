@@ -29,6 +29,7 @@ test/config/cache*
 .fleet/
 
 # HiNetManager runtime & logs
+/data/
 hinet/runtime-*.yaml
 hynet/runtime-*.yaml
 *.log

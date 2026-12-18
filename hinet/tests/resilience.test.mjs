@@ -77,16 +77,28 @@ function makeTestEnv(prefix, portOffset) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const rt = getRuntimePaths(tmpDir);
   fs.mkdirSync(rt.providersDir, { recursive: true });
-  fs.mkdirSync(rt.rulesDir, { recursive: true });
   const emptyUiDir = path.join(tmpDir, 'ui-empty');
   fs.mkdirSync(emptyUiDir, { recursive: true });
   const rulesDir = path.join(tmpDir, 'rules-local');
   fs.mkdirSync(rulesDir, { recursive: true });
-  // 只读拷贝本机已缓存的 .mrs 规则到临时隔离目录，避免真实核心热加载时联网拉取 jsdelivr 阻塞超时
-  if (fs.existsSync(rt.rulesDir)) {
-    for (const f of fs.readdirSync(rt.rulesDir)) {
-      if (f.endsWith('.mrs')) {
-        try { fs.copyFileSync(path.join(rt.rulesDir, f), path.join(rulesDir, f)); } catch {}
+  // 只读拷贝本机已缓存的 .mrs 规则与 geoip 到临时隔离目录，避免真实核心热加载时联网拉取阻塞超时
+  const legacyCache = path.join(process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache'), 'HiNetManager');
+  const seedBases = [rt.dataDir, legacyCache].filter(Boolean);
+  for (const base of seedBases) {
+    const srcRulesDir = path.join(base, 'rules');
+    if (fs.existsSync(srcRulesDir)) {
+      for (const f of fs.readdirSync(srcRulesDir)) {
+        const dst = path.join(rulesDir, f);
+        if (f.endsWith('.mrs') && !fs.existsSync(dst)) {
+          try { fs.copyFileSync(path.join(srcRulesDir, f), dst); } catch {}
+        }
+      }
+    }
+    for (const g of ['geoip.metadb', 'geoip.dat']) {
+      const src = path.join(base, g);
+      const dst = path.join(tmpDir, g);
+      if (fs.existsSync(src) && !fs.existsSync(dst)) {
+        try { fs.copyFileSync(src, dst); } catch {}
       }
     }
   }
@@ -813,6 +825,20 @@ test('Case 7: deploy-win.mjs preserves user rules, backs up on --overwrite-rules
     assert.equal(fs.readFileSync(targetCoreExe, 'utf8'), 'CORE-BIN-V2', '--skip-core-bin must not overwrite HiNetManager.exe');
     assert.equal(fs.readFileSync(path.join(fakeTarget, 'bin', 'HiNetDesktop.exe'), 'utf8'), 'DESKTOP-V2');
     assert.equal(fs.readFileSync(path.join(fakeTarget, 'bin', 'HiNetDesktop.exe.prev'), 'utf8'), 'DESKTOP-V1');
+
+    // 7h. 便携式默认布局与 --pack 绿色打包：不传 --win-cache/--data-dir 时默认落入 <target>/data
+    const packTarget = path.join(tmpDir, 'portable-pack');
+    const parsedPack = parseDeployArgs(['--pack', packTarget, '--src-cache', fakeSrcCache, '--wintun', fakeWintun]);
+    assert.equal(parsedPack.packMode, true);
+    assert.equal(parsedPack.dataDir, path.join(packTarget, 'data'));
+    assert.equal(parsedPack.skipCoreBin, false);
+    const rPack = deployWin(parsedPack, deps);
+    assert.equal(rPack.ok, true);
+    assert.equal(rPack.portable, true);
+    assert.equal(rPack.dataDir, path.join(packTarget, 'data'));
+    assert.equal(fs.existsSync(path.join(packTarget, 'rescue.cmd')), true);
+    assert.equal(fs.existsSync(path.join(packTarget, 'data', 'hinet-rules.yaml')), true);
+    assert.equal(fs.existsSync(path.join(packTarget, 'data', 'ui', 'index.html')), true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -857,10 +883,74 @@ test('Case 8: hinet/rescue.cmd uses strict CRLF, UTF-8 without BOM, --restore/--
   assert.ok(guardIdx >= 0, 'missing 127.0.0.1:17890 guard in :DO_NATIVE');
   assert.ok(offIdx > guardIdx, '127.0.0.1:17890 guard must precede sysproxy.exe off');
 
+  // 便携式路径锚定：默认使用 %SCRIPT_DIR%\data，不依赖 DEV_CACHE / DEV_TMP / DEV_LOGS
+  assert.ok(text.includes('%SCRIPT_DIR%\\data'), 'rescue.cmd must default DATA_DIR to %SCRIPT_DIR%\\data');
+  assert.ok(text.includes('HINET_DATA_DIR'), 'rescue.cmd should allow optional HINET_DATA_DIR override');
+  assert.equal(text.includes('DEV_CACHE'), false, 'rescue.cmd must not depend on DEV_CACHE');
+  assert.equal(text.includes('DEV_TMP'), false, 'rescue.cmd must not depend on DEV_TMP');
+  assert.equal(text.includes('DEV_LOGS'), false, 'rescue.cmd must not depend on DEV_LOGS');
+
   // 提权启动路径必须在提权后的进程环境内注入 SAFE_PATHS（避免 UAC 边界丢失）
   const launchSectionIdx = text.indexOf('\r\n:LAUNCH_KERNEL\r\n');
   assert.ok(launchSectionIdx >= 0, 'missing :LAUNCH_KERNEL label');
   const launchSection = text.slice(launchSectionIdx, text.indexOf('\r\n:DO_RESTORE\r\n', launchSectionIdx));
   assert.ok(launchSection.includes('-EncodedCommand'), ':LAUNCH_KERNEL should pass SAFE_PATHS inside elevated PowerShell via -EncodedCommand');
   assert.ok(launchSection.includes('$env:SAFE_PATHS='), ':LAUNCH_KERNEL should inject SAFE_PATHS inside elevated script');
+});
+
+// ============================================================================
+// 用例 9：零环境变量便携式路径锚定与 --data-dir 单开关重定向
+// ============================================================================
+test('Case 9: portable paths anchor under APP_HOME/data without DEV_CACHE/DEV_TMP/DEV_LOGS and support HINET_DATA_DIR / --data-dir', async () => {
+  const { getDefaultPaths, APP_HOME } = await import('../core/config.mjs');
+  const savedEnv = {
+    DEV_CACHE: process.env.DEV_CACHE,
+    DEV_TMP: process.env.DEV_TMP,
+    DEV_LOGS: process.env.DEV_LOGS,
+    AGENTS_ROOT: process.env.AGENTS_ROOT,
+    HINET_DATA_DIR: process.env.HINET_DATA_DIR,
+  };
+  try {
+    delete process.env.DEV_CACHE;
+    delete process.env.DEV_TMP;
+    delete process.env.DEV_LOGS;
+    delete process.env.AGENTS_ROOT;
+    delete process.env.HINET_DATA_DIR;
+
+    const d = getDefaultPaths();
+    assert.equal(d.appHome, APP_HOME);
+    assert.equal(d.dataDir, path.join(APP_HOME, 'data'));
+    assert.equal(d.userRulesFile, path.join(APP_HOME, 'data', 'hinet-rules.yaml'));
+    assert.equal(d.runtimeDir, path.join(APP_HOME, 'data', 'runtime'));
+    assert.equal(d.logsDir, path.join(APP_HOME, 'data', 'logs'));
+    assert.equal(d.sandboxBaseDir, path.join(APP_HOME, 'data', 'dev-sandbox'));
+
+    const rt = getRuntimePaths();
+    assert.equal(rt.workDir, path.join(APP_HOME, 'data'));
+    assert.equal(rt.tmpDir, path.join(APP_HOME, 'data', 'runtime'));
+    assert.equal(rt.logDir, path.join(APP_HOME, 'data', 'logs'));
+    assert.equal(rt.lastKnownGoodDir, path.join(APP_HOME, 'data', 'last-known-good'));
+    assert.equal(rt.configFile, path.join(APP_HOME, 'data', 'runtime', 'runtime-config.yaml'));
+
+    // 单一 --data-dir 重定向全部可变状态
+    const customDir = path.join(os.tmpdir(), `hinet-portable-custom-${process.pid}`);
+    const parsed = parseGenArgs(['--data-dir', customDir]);
+    assert.equal(parsed.dataDir, customDir);
+    assert.equal(parsed.rulesFile, path.join(customDir, 'hinet-rules.yaml'));
+    assert.equal(parsed.providersDir, path.join(customDir, 'providers'));
+    const rtCustom = getRuntimePaths(null, { dataDir: customDir });
+    assert.equal(rtCustom.workDir, customDir);
+    assert.equal(rtCustom.tmpDir, path.join(customDir, 'runtime'));
+    assert.equal(rtCustom.logDir, path.join(customDir, 'logs'));
+    assert.equal(rtCustom.lastKnownGoodDir, path.join(customDir, 'last-known-good'));
+
+    // HINET_DATA_DIR 环境变量覆盖
+    process.env.HINET_DATA_DIR = customDir;
+    assert.equal(getDefaultPaths().dataDir, customDir);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

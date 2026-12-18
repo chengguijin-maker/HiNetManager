@@ -17,28 +17,40 @@ const CORE_BINARY_NAMES = new Set(['HiNetManager.exe', 'wintun.dll']);
 export function parseArgs(argv) {
   const isWin = process.platform === 'win32';
   const appsBase = process.env.WIN_APPS_ROOT?.trim() || (isWin ? 'D:\\Apps' : '/mnt/d/Apps');
-  const winCacheBase = process.env.WIN_DEV_CACHE?.trim() || (isWin ? 'C:\\dev\\cache' : '/mnt/c/dev/cache');
   const devCache = process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache');
   const opts = {
     appsBase,
     target: path.join(appsBase, 'HiNetManager'),
-    winCache: path.join(winCacheBase, 'HiNetManager'),
-    srcCache: path.join(devCache, 'HiNetManager'),
+    dataDir: null,
+    winCache: null,
+    srcCache: null,
     wintunSrc: null,
     overwriteRules: false,
     skipCoreBin: false,
+    packMode: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--help' || a === '-h') opts.help = true;
     else if (a === '--target' && i + 1 < argv.length) opts.target = path.resolve(argv[++i]);
-    else if (a === '--win-cache' && i + 1 < argv.length) opts.winCache = path.resolve(argv[++i]);
+    else if (a === '--pack' && i + 1 < argv.length) { opts.target = path.resolve(argv[++i]); opts.packMode = true; opts.skipCoreBin = false; }
+    else if ((a === '--data-dir' || a === '--win-cache') && i + 1 < argv.length) opts.dataDir = path.resolve(argv[++i]);
     else if (a === '--src-cache' && i + 1 < argv.length) opts.srcCache = path.resolve(argv[++i]);
     else if (a === '--wintun' && i + 1 < argv.length) opts.wintunSrc = path.resolve(argv[++i]);
     else if (a === '--overwrite-rules') opts.overwriteRules = true;
     else if (a === '--skip-core-bin') opts.skipCoreBin = true;
     else throw new Error(`未知参数: ${a}`);
+  }
+  if (!opts.dataDir) opts.dataDir = path.join(opts.target, 'data');
+  opts.winCache = opts.dataDir;
+  if (!opts.srcCache) {
+    const srcCandidates = [
+      path.join(REPO_ROOT, 'data'),
+      opts.dataDir,
+      path.join(devCache, 'HiNetManager'),
+    ];
+    opts.srcCache = srcCandidates.find((d) => fs.existsSync(path.join(d, 'ui', 'index.html'))) || path.join(devCache, 'HiNetManager');
   }
   return opts;
 }
@@ -207,18 +219,20 @@ export function deployWin(opts, deps = {}) {
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);
 
+  const dataDir = opts.dataDir || opts.winCache || path.join(opts.target, 'data');
   const wintunCandidates = [
     opts.wintunSrc,
-    path.join(opts.appsBase, 'v2rayN', 'bin', 'wintun.dll'),
+    path.join(repoRoot, 'bin', 'wintun.dll'),
     path.join(opts.target, 'bin', 'wintun.dll'),
-    path.join(opts.winCache, 'wintun.dll'),
+    path.join(dataDir, 'wintun.dll'),
+    opts.appsBase ? path.join(opts.appsBase, 'v2rayN', 'bin', 'wintun.dll') : null,
   ].filter(Boolean);
   const wintunSrc = wintunCandidates.find((p) => fsOps.existsSync(p)) || wintunCandidates[0];
   if (!skippedCoreBin || !fsOps.existsSync(path.join(opts.target, 'bin', 'wintun.dll'))) {
     cpBin(wintunSrc, path.join(opts.target, 'bin', 'wintun.dll'));
   }
-  if (!skippedCoreBin || !fsOps.existsSync(path.join(opts.winCache, 'wintun.dll'))) {
-    cpBin(wintunSrc, path.join(opts.winCache, 'wintun.dll'));
+  if (!skippedCoreBin || !fsOps.existsSync(path.join(dataDir, 'wintun.dll'))) {
+    cpBin(wintunSrc, path.join(dataDir, 'wintun.dll'));
   }
 
   cp(path.join(repoRoot, 'package.json'), path.join(opts.target, 'package.json'));
@@ -236,7 +250,7 @@ export function deployWin(opts, deps = {}) {
 
   const userRulesResult = deployUserRules(
     repoRulesPath,
-    path.join(opts.winCache, 'hinet-rules.yaml'),
+    path.join(dataDir, 'hinet-rules.yaml'),
     { overwriteRules: Boolean(opts.overwriteRules) },
     fsOps,
   );
@@ -253,22 +267,27 @@ export function deployWin(opts, deps = {}) {
 
   const uiSrc = path.join(opts.srcCache, 'ui');
   if (!fsOps.existsSync(path.join(uiSrc, 'index.html'))) throw new Error(`WebUI 静态资源不完整: ${uiSrc}`);
-  fsOps.mkdirSync(opts.winCache, { recursive: true });
-  fsOps.cpSync(uiSrc, path.join(opts.winCache, 'ui'), { recursive: true, force: true });
-  deployedFiles.push(path.join(opts.winCache, 'ui'));
+  fsOps.mkdirSync(dataDir, { recursive: true });
+  const uiDst = path.join(dataDir, 'ui');
+  if (path.resolve(uiSrc) !== path.resolve(uiDst)) {
+    fsOps.cpSync(uiSrc, uiDst, { recursive: true, force: true });
+  }
+  deployedFiles.push(uiDst);
 
   for (const r of ['gfw.mrs', 'cn-ip.mrs', 'cn-domain.mrs', 'private-domain.mrs']) {
-    cp(path.join(opts.srcCache, 'rules', r), path.join(opts.winCache, 'rules', r), true);
+    cp(path.join(opts.srcCache, 'rules', r), path.join(dataDir, 'rules', r), true);
   }
   for (const g of ['geoip.metadb', 'geoip.dat', 'sub-cache.yaml']) {
-    cp(path.join(opts.srcCache, g), path.join(opts.winCache, g), true);
+    cp(path.join(opts.srcCache, g), path.join(dataDir, g), true);
   }
 
   const hintInfo = buildDeployHint({ changedBinaryFiles, changedJsOrHubFiles, lockedBinaries });
   return {
     ok: lockedBinaries.length === 0,
+    portable: path.resolve(dataDir) === path.resolve(path.join(opts.target, 'data')),
     target: opts.target,
-    winCache: opts.winCache,
+    dataDir,
+    winCache: dataDir,
     userRulesPath: userRulesResult.userRulesPath,
     rulesTemplatePath,
     rulesStatus: userRulesResult.status,
@@ -292,7 +311,7 @@ export function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
   if (opts.help) {
     console.log(
-      '用法: node hinet/deploy-win.mjs [--target <dir>] [--win-cache <dir>] [--src-cache <dir>] [--wintun <path>] [--overwrite-rules] [--skip-core-bin]',
+      '用法: node hinet/deploy-win.mjs [--target <dir>] [--pack <dir>] [--data-dir <dir>] [--src-cache <dir>] [--wintun <path>] [--overwrite-rules] [--skip-core-bin]',
     );
     return null;
   }

@@ -263,38 +263,50 @@ func TestProbeKernelVersion(t *testing.T) {
 }
 
 func TestResolveRescuePathsAndArgs(t *testing.T) {
-	t.Run("prod_default_env_fallback", func(t *testing.T) {
-		p := resolveRescuePaths(`D:\Apps\HiNetManager\bin\HiNetDesktop.exe`, "http://127.0.0.1:19091/", func(string) string { return "" })
+	t.Run("prod_portable_zero_env", func(t *testing.T) {
+		p := resolveRescuePaths(`E:\Portable\HiNetManager\bin\HiNetDesktop.exe`, "http://127.0.0.1:19091/", func(string) string { return "" })
 		if p.Sandbox {
 			t.Fatalf("expected prod mode")
 		}
-		if p.KernelExe != `D:\Apps\HiNetManager\bin\HiNetManager.exe` {
+		if p.AppHome != `E:\Portable\HiNetManager` {
+			t.Errorf("AppHome = %q", p.AppHome)
+		}
+		if p.KernelExe != `E:\Portable\HiNetManager\bin\HiNetManager.exe` {
 			t.Errorf("KernelExe = %q", p.KernelExe)
 		}
-		if p.SysProxyExe != `D:\Apps\HiNetManager\bin\sysproxy.exe` {
+		if p.SysProxyExe != `E:\Portable\HiNetManager\bin\sysproxy.exe` {
 			t.Errorf("SysProxyExe = %q", p.SysProxyExe)
 		}
-		if p.CtlScript != `D:\Apps\HiNetManager\hinet\hinet-ctl.mjs` {
+		if p.CtlScript != `E:\Portable\HiNetManager\hinet\hinet-ctl.mjs` {
 			t.Errorf("CtlScript = %q", p.CtlScript)
 		}
-		if p.WorkDir != `C:\dev\cache\HiNetManager` {
+		if p.DataDir != `E:\Portable\HiNetManager\data` {
+			t.Errorf("DataDir = %q", p.DataDir)
+		}
+		if p.WorkDir != `E:\Portable\HiNetManager\data` {
 			t.Errorf("WorkDir = %q", p.WorkDir)
 		}
-		if p.LastKnownGoodConfig != `C:\dev\cache\HiNetManager\last-known-good\runtime-config.yaml` {
+		if p.RuntimeDir != `E:\Portable\HiNetManager\data\runtime` {
+			t.Errorf("RuntimeDir = %q", p.RuntimeDir)
+		}
+		if p.LastKnownGoodConfig != `E:\Portable\HiNetManager\data\last-known-good\runtime-config.yaml` {
 			t.Errorf("LastKnownGoodConfig = %q", p.LastKnownGoodConfig)
 		}
-		wantArgs := []string{"-d", `C:\dev\cache\HiNetManager`, "-f", `C:\dev\cache\HiNetManager\last-known-good\runtime-config.yaml`}
+		if p.UserDataDir != `E:\Portable\HiNetManager\data\desktop-webview` {
+			t.Errorf("UserDataDir = %q", p.UserDataDir)
+		}
+		wantArgs := []string{"-d", `E:\Portable\HiNetManager\data`, "-f", `E:\Portable\HiNetManager\data\last-known-good\runtime-config.yaml`}
 		if gotArgs := buildKernelLaunchArgs(p); !reflect.DeepEqual(gotArgs, wantArgs) {
 			t.Errorf("buildKernelLaunchArgs = %v, want %v", gotArgs, wantArgs)
 		}
 		safe := buildRescueSafePaths(p)
 		for _, mustHave := range []string{
-			`C:\dev\cache\HiNetManager`,
-			`C:\dev\cache\HiNetManager\last-known-good`,
-			`C:\dev\cache\HiNetManager\ui`,
-			`C:\dev\cache\HiNetManager\rules`,
-			`C:\dev\cache\HiNetManager\providers`,
-			`C:\dev\tmp\HiNetManager`,
+			`E:\Portable\HiNetManager\data`,
+			`E:\Portable\HiNetManager\data\last-known-good`,
+			`E:\Portable\HiNetManager\data\ui`,
+			`E:\Portable\HiNetManager\data\rules`,
+			`E:\Portable\HiNetManager\data\providers`,
+			`E:\Portable\HiNetManager\data\runtime`,
 		} {
 			if !strings.Contains(safe, mustHave) {
 				t.Errorf("SAFE_PATHS %q missing %q", safe, mustHave)
@@ -302,37 +314,36 @@ func TestResolveRescuePathsAndArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("prod_custom_dev_cache", func(t *testing.T) {
+	t.Run("prod_custom_hinet_data_dir_override", func(t *testing.T) {
 		env := map[string]string{
-			"DEV_CACHE": `E:\custom\cache`,
-			"DEV_TMP":   `E:\custom\tmp`,
+			"HINET_DATA_DIR": `F:\custom-data`,
+			"DEV_CACHE":      `C:\ignored\cache`,
 		}
 		p := resolveRescuePaths(`D:\Apps\HiNetManager\bin\HiNetDesktop.exe`, "http://127.0.0.1:19091/", func(k string) string { return env[k] })
-		if p.LastKnownGoodConfig != `E:\custom\cache\HiNetManager\last-known-good\runtime-config.yaml` {
+		if p.LastKnownGoodConfig != `F:\custom-data\last-known-good\runtime-config.yaml` {
 			t.Errorf("LastKnownGoodConfig = %q", p.LastKnownGoodConfig)
 		}
-		if p.WorkDir != `E:\custom\cache\HiNetManager` {
+		if p.WorkDir != `F:\custom-data` {
 			t.Errorf("WorkDir = %q", p.WorkDir)
 		}
 	})
 
-	t.Run("sandbox_mode_uses_dev_tmp", func(t *testing.T) {
-		env := map[string]string{
-			"DEV_CACHE": `C:\dev\cache`,
-			"DEV_TMP":   `D:\temp_root`,
-		}
-		p := resolveRescuePaths(`D:\Apps\HiNetManager\bin\HiNetDesktop.exe`, "http://127.0.0.1:29091/", func(k string) string { return env[k] })
+	t.Run("sandbox_mode_stays_inside_portable_data", func(t *testing.T) {
+		p := resolveRescuePaths(`D:\Apps\HiNetManager\bin\HiNetDesktop.exe`, "http://127.0.0.1:29091/", func(string) string { return "" })
 		if !p.Sandbox {
 			t.Fatalf("expected sandbox mode")
 		}
-		if p.WorkDir != `D:\temp_root\HiNetManager\dev-sandbox` {
+		if p.WorkDir != `D:\Apps\HiNetManager\data\dev-sandbox` {
 			t.Errorf("WorkDir = %q", p.WorkDir)
 		}
-		if p.LastKnownGoodConfig != `D:\temp_root\HiNetManager\dev-sandbox\last-known-good\runtime-config.yaml` {
+		if p.LastKnownGoodConfig != `D:\Apps\HiNetManager\data\dev-sandbox\last-known-good\runtime-config.yaml` {
 			t.Errorf("LastKnownGoodConfig = %q", p.LastKnownGoodConfig)
 		}
+		if p.UserDataDir != `D:\Apps\HiNetManager\data\dev-sandbox\desktop-webview` {
+			t.Errorf("UserDataDir = %q", p.UserDataDir)
+		}
 		safe := buildRescueSafePaths(p)
-		if !strings.Contains(safe, `D:\temp_root\HiNetManager\dev-sandbox\providers`) {
+		if !strings.Contains(safe, `D:\Apps\HiNetManager\data\dev-sandbox\providers`) {
 			t.Errorf("sandbox SAFE_PATHS missing sandbox providers: %q", safe)
 		}
 	})

@@ -380,11 +380,12 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
 }
 
 export function parseHubCliArgs(argv = process.argv.slice(2)) {
-  const out = { sandbox: false, sandboxDir: null, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
+  const out = { sandbox: false, sandboxDir: null, dataDir: null, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--sandbox') out.sandbox = true;
     else if (a === '--sandbox-dir' && i + 1 < argv.length) { out.sandbox = true; out.sandboxDir = path.resolve(argv[++i]); }
+    else if (a === '--data-dir' && i + 1 < argv.length) out.dataDir = path.resolve(argv[++i]);
     else if (a === '--port' && i + 1 < argv.length) out.port = Number(argv[++i]) || 19091;
     else if (a === '--ctl' && i + 1 < argv.length) out.ctlAddr = argv[++i];
     else if (a === '--rules' && i + 1 < argv.length) out.rulesFile = path.resolve(argv[++i]);
@@ -398,8 +399,11 @@ export function parseHubCliArgs(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cli = parseHubCliArgs();
-  const rt = cli.sandbox ? getRuntimePaths(cli.sandboxDir || path.join(path.dirname(cli.rulesFile || ''), '.')) : getRuntimePaths();
+  const rt = cli.sandbox
+    ? getRuntimePaths(cli.sandboxDir || path.join(path.dirname(cli.rulesFile || ''), '.'), { dataDir: cli.dataDir })
+    : getRuntimePaths(null, { dataDir: cli.dataDir });
   const genOpts = parseGenArgs([
+    ...(cli.dataDir ? ['--data-dir', cli.dataDir] : []),
     ...(cli.rulesFile ? ['--rules', cli.rulesFile] : []),
     ...(cli.portOffset ? ['--port-offset', String(cli.portOffset)] : []),
     ...(cli.forceDisableTun ? ['--force-disable-tun'] : []),

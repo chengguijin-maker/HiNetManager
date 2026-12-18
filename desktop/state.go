@@ -17,8 +17,6 @@ import (
 
 const (
 	defaultHubURL        = "http://127.0.0.1:19091/"
-	defaultWinCacheBase  = `C:\dev\cache`
-	defaultWinTmpBase    = `C:\dev\tmp`
 	kernelProbeTimeout   = 2 * time.Second
 	tipHubOffline        = "HiNetManager (核心正常 | 管理界面离线)"
 	tipKernelOffline     = "HiNetManager (核心离线 - 可右键应急恢复)"
@@ -67,13 +65,14 @@ type TrayVisual struct {
 type RescuePaths struct {
 	Sandbox             bool
 	BinDir              string
+	AppHome             string
 	RepoRoot            string
 	KernelExe           string
 	SysProxyExe         string
 	CtlScript           string
-	DevCache            string
-	DevTmp              string
+	DataDir             string
 	AppCacheDir         string
+	RuntimeDir          string
 	TmpAppDir           string
 	WorkDir             string
 	LastKnownGoodDir    string
@@ -246,22 +245,48 @@ func joinPathCompat(base string, elems ...string) string {
 	return filepath.Join(all...)
 }
 
-func resolveUserDataDir(hubUrl string, getenv func(string) string) string {
-	if getenv == nil {
-		getenv = func(string) string { return "" }
+func baseNameCompat(p string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(p), `/\`)
+	if trimmed == "" {
+		return ""
 	}
-	if isSandboxHubURL(hubUrl) {
-		base := strings.TrimSpace(getenv("DEV_TMP"))
-		if base == "" {
-			base = defaultWinTmpBase
+	norm := strings.ReplaceAll(trimmed, `/`, `\`)
+	idx := strings.LastIndex(norm, `\`)
+	if idx < 0 {
+		return norm
+	}
+	return norm[idx+1:]
+}
+
+func resolveAppHome(exePath string) string {
+	binDir := splitDirCompat(exePath)
+	if strings.EqualFold(baseNameCompat(binDir), "bin") {
+		if parent := splitDirCompat(binDir); parent != "" {
+			return parent
 		}
-		return joinPathCompat(base, "HiNetManager", "dev-sandbox", "desktop-webview")
 	}
-	base := strings.TrimSpace(getenv("DEV_CACHE"))
-	if base == "" {
-		base = defaultWinCacheBase
+	return binDir
+}
+
+func resolvePortableDataDir(exePath string, getenv func(string) string) string {
+	if getenv != nil {
+		if custom := strings.TrimSpace(getenv("HINET_DATA_DIR")); custom != "" {
+			return custom
+		}
 	}
-	return joinPathCompat(base, "HiNetManager", "desktop-webview")
+	appHome := resolveAppHome(exePath)
+	if appHome == "" {
+		return "data"
+	}
+	return joinPathCompat(appHome, "data")
+}
+
+func resolveUserDataDir(exePath, hubUrl string, getenv func(string) string) string {
+	dataDir := resolvePortableDataDir(exePath, getenv)
+	if isSandboxHubURL(hubUrl) {
+		return joinPathCompat(dataDir, "dev-sandbox", "desktop-webview")
+	}
+	return joinPathCompat(dataDir, "desktop-webview")
 }
 
 func resolveRescuePaths(exePath, hubUrl string, getenv func(string) string) RescuePaths {
@@ -269,41 +294,33 @@ func resolveRescuePaths(exePath, hubUrl string, getenv func(string) string) Resc
 		getenv = func(string) string { return "" }
 	}
 	sandbox := isSandboxHubURL(hubUrl)
-	devCache := strings.TrimSpace(getenv("DEV_CACHE"))
-	if devCache == "" {
-		devCache = defaultWinCacheBase
-	}
-	devTmp := strings.TrimSpace(getenv("DEV_TMP"))
-	if devTmp == "" {
-		devTmp = defaultWinTmpBase
-	}
-
 	binDir := splitDirCompat(exePath)
-	repoRoot := splitDirCompat(binDir)
-	appCacheDir := joinPathCompat(devCache, "HiNetManager")
-	tmpAppDir := joinPathCompat(devTmp, "HiNetManager")
+	appHome := resolveAppHome(exePath)
+	dataDir := resolvePortableDataDir(exePath, getenv)
+	runtimeDir := joinPathCompat(dataDir, "runtime")
 
-	workDir := appCacheDir
+	workDir := dataDir
 	if sandbox {
-		workDir = joinPathCompat(tmpAppDir, "dev-sandbox")
+		workDir = joinPathCompat(dataDir, "dev-sandbox")
 	}
 	lkgDir := joinPathCompat(workDir, "last-known-good")
 
 	return RescuePaths{
 		Sandbox:             sandbox,
 		BinDir:              binDir,
-		RepoRoot:            repoRoot,
+		AppHome:             appHome,
+		RepoRoot:            appHome,
 		KernelExe:           joinPathCompat(binDir, "HiNetManager.exe"),
 		SysProxyExe:         joinPathCompat(binDir, "sysproxy.exe"),
-		CtlScript:           joinPathCompat(repoRoot, "hinet", "hinet-ctl.mjs"),
-		DevCache:            devCache,
-		DevTmp:              devTmp,
-		AppCacheDir:         appCacheDir,
-		TmpAppDir:           tmpAppDir,
+		CtlScript:           joinPathCompat(appHome, "hinet", "hinet-ctl.mjs"),
+		DataDir:             dataDir,
+		AppCacheDir:         dataDir,
+		RuntimeDir:          runtimeDir,
+		TmpAppDir:           runtimeDir,
 		WorkDir:             workDir,
 		LastKnownGoodDir:    lkgDir,
 		LastKnownGoodConfig: joinPathCompat(lkgDir, "runtime-config.yaml"),
-		UserDataDir:         resolveUserDataDir(hubUrl, getenv),
+		UserDataDir:         resolveUserDataDir(exePath, hubUrl, getenv),
 	}
 }
 

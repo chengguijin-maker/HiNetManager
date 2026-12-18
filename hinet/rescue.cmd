@@ -10,26 +10,20 @@ if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "BIN_DIR=%SCRIPT_DIR%\bin"
 set "HINET_EXE=%BIN_DIR%\HiNetManager.exe"
 
-if defined DEV_CACHE (
-  set "CACHE_DIR=%DEV_CACHE%\HiNetManager"
+if defined HINET_DATA_DIR (
+  set "DATA_DIR=%HINET_DATA_DIR%"
 ) else (
-  set "CACHE_DIR=C:\dev\cache\HiNetManager"
+  set "DATA_DIR=%SCRIPT_DIR%\data"
 )
-if defined DEV_TMP (
-  set "TMP_DIR=%DEV_TMP%\HiNetManager"
-) else (
-  set "TMP_DIR=C:\dev\tmp\HiNetManager"
-)
-if defined DEV_LOGS (
-  set "LOG_FILE=%DEV_LOGS%\HiNetManager\HiNetManager.log"
-) else (
-  set "LOG_FILE=C:\dev\logs\HiNetManager\HiNetManager.log"
-)
+if "%DATA_DIR:~-1%"=="\" set "DATA_DIR=%DATA_DIR:~0,-1%"
+set "CACHE_DIR=%DATA_DIR%"
+set "TMP_DIR=%DATA_DIR%\runtime"
+set "LOG_FILE=%DATA_DIR%\logs\HiNetManager.log"
 
-set "LKG_DIR=%CACHE_DIR%\last-known-good"
+set "LKG_DIR=%DATA_DIR%\last-known-good"
 set "LKG_CFG=%LKG_DIR%\runtime-config.yaml"
-set "USER_RULES=%CACHE_DIR%\hinet-rules.yaml"
-set "SAFE_PATHS=%CACHE_DIR%;%LKG_DIR%;%CACHE_DIR%\providers;%CACHE_DIR%\rules;%CACHE_DIR%\ui;%TMP_DIR%"
+set "USER_RULES=%DATA_DIR%\hinet-rules.yaml"
+set "SAFE_PATHS=%DATA_DIR%;%LKG_DIR%;%DATA_DIR%\providers;%DATA_DIR%\rules;%DATA_DIR%\ui;%TMP_DIR%"
 
 set "GSUDO_EXE="
 if defined GSUDO_PATH if exist "%GSUDO_PATH%" set "GSUDO_EXE=%GSUDO_PATH%"
@@ -88,9 +82,10 @@ echo   rescue.cmd --native     紧急退回 Windows 原生网络 (仅清理 127.
 echo   rescue.cmd --diag       快速离线诊断 (进程 / 端口 / 系统代理 / 配置 / 日志)
 echo   rescue.cmd --help       显示本帮助信息
 echo.
-echo 路径解析:
+echo 路径解析 (便携式自包含):
+echo   APP_HOME   = %SCRIPT_DIR%
 echo   BIN_DIR    = %BIN_DIR%
-echo   CACHE_DIR  = %CACHE_DIR%
+echo   DATA_DIR   = %DATA_DIR%
 echo   LKG_CFG    = %LKG_CFG%
 echo   LOG_FILE   = %LOG_FILE%
 exit /b 0
@@ -101,7 +96,7 @@ echo ============================================================
 echo   HiNetManager 零依赖应急恢复工具 (30 秒断网逃生)
 echo ============================================================
 echo   程序目录: %BIN_DIR%
-echo   缓存目录: %CACHE_DIR%
+echo   数据目录: %DATA_DIR%
 echo   兜底配置: %LKG_CFG%
 echo ------------------------------------------------------------
 echo   [1] 恢复上次正常网络 (Restore last-known-good)

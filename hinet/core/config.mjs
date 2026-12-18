@@ -9,6 +9,7 @@ import { atomicWriteFileSync } from './sys.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HINET_DIR = path.resolve(__dirname, '..');
+export const APP_HOME = path.resolve(HINET_DIR, '..');
 
 const RULE_PROVIDER_DEFS = [
   { id: 'gfw', behavior: 'domain', url: 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs' },
@@ -20,18 +21,36 @@ const NCSI_DOMAINS = ['msftconnecttest.com', 'msftncsi.com'];
 const DEFAULT_EXCLUDES = ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '100.64.0.0/10', '224.0.0.0/4', '255.255.255.255/32'];
 const LOOPBACK_RULES = ['DOMAIN,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环', 'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve', 'IP-CIDR6,::1/128,🔁 本机回环,no-resolve'];
 
-export function getDefaultPaths() {
-  const devCache = process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache');
-  const devTmp = process.env.DEV_TMP?.trim() || os.tmpdir();
-  const appCache = path.join(devCache, 'HiNetManager');
+export function getDefaultPaths(explicitDataDir = null) {
+  const envDataDir = process.env.HINET_DATA_DIR?.trim() || '';
+  const dataDir = path.resolve(explicitDataDir || envDataDir || path.join(APP_HOME, 'data'));
+  const runtimeDir = path.join(dataDir, 'runtime');
+  const logsDir = path.join(dataDir, 'logs');
+  const sandboxBaseDir = path.join(dataDir, 'dev-sandbox');
+  const devCache = process.env.DEV_CACHE?.trim() || dataDir;
+  const devTmp = process.env.DEV_TMP?.trim() || runtimeDir;
   const rulesTemplateFile = path.join(HINET_DIR, 'hinet-rules.yaml');
-  const userRulesFile = path.join(appCache, 'hinet-rules.yaml');
+  const userRulesFile = path.join(dataDir, 'hinet-rules.yaml');
   return {
-    devCache, devTmp, agentsRoot: process.env.AGENTS_ROOT?.trim() || '', appCache,
-    rulesTemplateFile, userRulesFile, rulesFile: userRulesFile,
-    uiDir: path.join(appCache, 'ui'), rulesDir: path.join(appCache, 'rules'), providersDir: path.join(appCache, 'providers'),
-    cnIpFile: path.join(appCache, 'rules', 'cn-ip.mrs'), cnDomainFile: path.join(appCache, 'rules', 'cn-domain.mrs'),
-    subCacheFile: path.join(appCache, 'sub-cache.yaml'),
+    appHome: APP_HOME,
+    dataDir,
+    runtimeDir,
+    logsDir,
+    sandboxBaseDir,
+    netFactsFile: path.join(dataDir, 'net-facts.json'),
+    devCache,
+    devTmp,
+    agentsRoot: process.env.AGENTS_ROOT?.trim() || '',
+    appCache: dataDir,
+    rulesTemplateFile,
+    userRulesFile,
+    rulesFile: userRulesFile,
+    uiDir: path.join(dataDir, 'ui'),
+    rulesDir: path.join(dataDir, 'rules'),
+    providersDir: path.join(dataDir, 'providers'),
+    cnIpFile: path.join(dataDir, 'rules', 'cn-ip.mrs'),
+    cnDomainFile: path.join(dataDir, 'rules', 'cn-domain.mrs'),
+    subCacheFile: path.join(dataDir, 'sub-cache.yaml'),
   };
 }
 
@@ -84,9 +103,14 @@ export function applyPortOffset(addr, offset) {
 }
 
 export function parseGenArgs(argv) {
-  const d = getDefaultPaths();
+  let explicitDataDir = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--data-dir' && i + 1 < argv.length) explicitDataDir = path.resolve(argv[++i]);
+  }
+  const d = getDefaultPaths(explicitDataDir);
   const opts = {
     platform: process.platform === 'win32' ? 'windows' : 'wsl',
+    dataDir: d.dataDir,
     portCtl: '127.0.0.1:19090', portMixed: 17890, portOffice: 17820,
     uiDir: d.uiDir, rulesFile: d.rulesFile, rulesDir: d.rulesDir, providersDir: d.providersDir,
     cnIpFile: null, cnDomainFile: null, subCacheFile: d.subCacheFile,
@@ -99,6 +123,7 @@ export function parseGenArgs(argv) {
     const arg = argv[i];
     const next = () => { if (i + 1 >= argv.length) throw new Error(`参数 ${arg} 缺少值`); return argv[++i]; };
     if (arg === '--help' || arg === '-h') opts.help = true;
+    else if (arg === '--data-dir') opts.dataDir = path.resolve(next());
     else if (arg === '--platform') {
       const p = next().toLowerCase();
       if (p !== 'wsl' && p !== 'windows') throw new Error(`不支持的平台: ${p}（仅支持 wsl|windows）`);
@@ -206,8 +231,14 @@ function probeWindowsUpAdapters() {
   return names.length > 0 ? names : null;
 }
 
-export function loadNetworkFacts(opts, defaults = getDefaultPaths()) {
-  const candidates = [opts.netConfig, path.join(defaults.devTmp, 'hi-duo-net', 'config.json'), defaults.agentsRoot && path.join(defaults.agentsRoot, 'skills', 'hi-duo-net', 'config', 'config.json')].filter(Boolean);
+export function loadNetworkFacts(opts, defaults = getDefaultPaths(opts?.dataDir || null)) {
+  const legacyTmp = process.env.DEV_TMP?.trim() || '';
+  const candidates = [
+    opts.netConfig,
+    defaults.netFactsFile,
+    legacyTmp && path.join(legacyTmp, 'hi-duo-net', 'config.json'),
+    defaults.agentsRoot && path.join(defaults.agentsRoot, 'skills', 'hi-duo-net', 'config', 'config.json'),
+  ].filter(Boolean);
   const netConfigPath = candidates.find((p) => fs.existsSync(p)) || null;
   const cfg = netConfigPath ? JSON.parse(fs.readFileSync(netConfigPath, 'utf8')) : {};
   const officeIf = opts.officeIf || (opts.platform === 'wsl' ? 'eth0' : (cfg.office_adapter_alias || cfg.office?.alias_hint || '办公'));
@@ -234,7 +265,7 @@ export function loadNetworkFacts(opts, defaults = getDefaultPaths()) {
 }
 
 function readSubscriptionUrlFromCred(credId, fieldName, defaults) {
-  if (!defaults.agentsRoot) throw new Error('未设置 AGENTS_ROOT 环境变量，无法读取凭据');
+  if (!defaults.agentsRoot) throw new Error('便携模式未配置 AGENTS_ROOT，跳过外部凭据读取（优先降级使用本地 providers 缓存或订阅 URL）');
   const bin = path.join(defaults.agentsRoot, 'skills', 'common', 'hi-runtime', 'bin', 'device-ctx.mjs');
   if (!fs.existsSync(bin)) throw new Error(`未找到 device-ctx 工具: ${bin}`);
   const res = spawnSync(process.execPath, [bin, 'cred-get', credId, '--field', fieldName], { encoding: 'utf8', windowsHide: true, timeout: 15000 });

@@ -117,24 +117,29 @@ node --test hinet/tests/*.test.mjs
    - 分别在 Windows 与 WSL2 验证公网裸连（如 `baidu.com` / `google.com`）与 `127.0.0.1:10820`（飞书/信鸿办公专口）及 `127.0.0.1:17890`（主混合代理口）可用性；
    - **后续二次开发**：如需修改规则或调试 Hub，务必使用 `node hinet/hinet-ctl.mjs dev-sandbox start --platform windows`（独立 `29090`/`29091` 端口 + 强制无 TUN），桌面端调试可使用 `hinet-service.mjs desktop --sandbox` 或 `HiNetDesktop.exe --hub-url http://127.0.0.1:29091/`，禁止直接对线上主实例试错。
 
-## 7. 断网应急恢复（零依赖 30 秒逃生）
+## 7. 便携式布局与断网应急恢复（零依赖 30 秒逃生）
+
+HiNetManager 采用**便携式自包含布局**：所有程序与可变数据均锚定在自身根目录 `<APP_HOME>` 下（零环境变量依赖，整包拷贝即可迁移；仅在需要自定义数据区时支持 `--data-dir` 或 `HINET_DATA_DIR`）：
+- 程序区（升级覆盖）：`<APP_HOME>/bin/`、`<APP_HOME>/hinet/`、`<APP_HOME>/rescue.cmd`
+- 数据区（升级永不覆写）：`<APP_HOME>/data/`（含 `hinet-rules.yaml`、`last-known-good/`、`snapshots/`、`providers/`、`rules/`、`ui/`、`runtime/`、`logs/`）
+- 一键导出绿色便携包：`node hinet/deploy-win.mjs --pack <目标目录>`
 
 出现断网、管理界面离线或坏配置导致核心异常时，按以下三级零依赖方式快速逃生（前两级完全不依赖 Node.js、WSL2 与外网）：
 
 1. **托盘右键应急菜单（首选，直接操作本机进程）**：
    - **核心正常但管理界面离线**：托盘显示琥珀色提示 `HiNetManager (核心正常 | 管理界面离线)`，右键执行 **`应急: 仅重启管理界面 (不动核心)`** 刷新 `19091` 面板，不中断现有网络。
-   - **核心离线或配置异常**：右键执行 **`应急: 恢复上次正常网络`**，直接用 `${DEV_CACHE}/HiNetManager/last-known-good/runtime-config.yaml` 离线拉起核心。
+   - **核心离线或配置异常**：右键执行 **`应急: 恢复上次正常网络`**，直接用 `<APP_HOME>\data\last-known-good\runtime-config.yaml` 离线拉起核心。
    - **立即退出接管**：右键执行 **`应急: 退回 Windows 原生网络 (停接管)`**，仅当系统代理指向 `127.0.0.1:17890` 时关闭系统代理（保留其他外部代理或 ProxyGuard），并终止核心释放 TUN 网卡。
-2. **零依赖应急脚本 `${APPS_ROOT}/HiNetManager/rescue.cmd`**（托盘未启动或不可用时）：
+2. **零依赖应急脚本 `<APP_HOME>\rescue.cmd`**（托盘未启动或不可用时）：
    - 双击进入交互菜单，或直接在 Windows 终端/管理员命令行执行：
      ```cmd
-     rescue.cmd --restore   :: 校验并用 last-known-good\runtime-config.yaml 离线拉起核心
+     rescue.cmd --restore   :: 校验并用 data\last-known-good\runtime-config.yaml 离线拉起核心
      rescue.cmd --native    :: 仅在系统代理为 127.0.0.1:17890 时关闭代理并停核心，退回原生双网卡
      rescue.cmd --diag      :: 离线检查进程、19090/19091/17890/17820 端口、系统代理、兜底配置与最近 20 行日志
      ```
 3. **CLI 离线回滚（Node.js 可用且核心已死/控制口不可达时）**：
    ```bash
-   # 直接基于 last-known-good 离线拉起核心并还原用户规则（不联网、不重新生成配置）
+   # 直接基于 data/last-known-good 离线拉起核心并还原用户规则（不联网、不重新生成配置）
    node hinet/hinet-ctl.mjs rollback --offline
    # 或指定历史快照 ID 离线恢复
    node hinet/hinet-ctl.mjs rollback --offline --id <snapshotId>

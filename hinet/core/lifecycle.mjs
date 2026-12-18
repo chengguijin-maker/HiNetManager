@@ -24,12 +24,13 @@ export const DEFAULT_HUB_PORT = 19091;
 
 const configLockStorage = new AsyncLocalStorage();
 
-export function getRuntimePaths(sandboxDir = null) {
-  const defaults = getDefaultPaths();
+export function getRuntimePaths(sandboxDir = null, { dataDir = null } = {}) {
+  const defaults = getDefaultPaths(dataDir);
   if (sandboxDir) {
     const sb = path.resolve(sandboxDir);
     return {
-      isSandbox: true, sandbox: true, sandboxDir: sb, tmpDir: sb, logDir: sb, workDir: sb,
+      isSandbox: true, sandbox: true, sandboxDir: sb, appHome: defaults.appHome, dataDir: defaults.dataDir,
+      tmpDir: sb, logDir: sb, workDir: sb,
       uiDir: defaults.uiDir, rulesDir: defaults.rulesDir,
       providersDir: path.join(sb, 'providers'), snapshotsDir: path.join(sb, 'snapshots'),
       lastKnownGoodDir: path.join(sb, 'last-known-good'),
@@ -37,22 +38,23 @@ export function getRuntimePaths(sandboxDir = null) {
       pidFile: path.join(sb, 'HiNetManager.pid'), metaFile: path.join(sb, 'HiNetManager.meta.json'),
       hubPidFile: path.join(sb, 'HiNetHub.pid'), logFile: path.join(sb, 'HiNetManager.log'),
       cnIpFile: defaults.cnIpFile, cnDomainFile: defaults.cnDomainFile,
-      geoipMetadbFile: path.join(defaults.appCache, 'geoip.metadb'), geoipDatFile: path.join(defaults.appCache, 'geoip.dat'),
+      geoipMetadbFile: path.join(defaults.dataDir, 'geoip.metadb'), geoipDatFile: path.join(defaults.dataDir, 'geoip.dat'),
       subCacheFile: defaults.subCacheFile,
     };
   }
-  const tmpDir = resolveRuntimeDir('HiNetManager', 'DEV_TMP', 'C:\\dev\\tmp', '/tmp');
-  const logDir = resolveRuntimeDir('HiNetManager', 'DEV_LOGS', 'C:\\dev\\logs', '/tmp');
+  const tmpDir = defaults.runtimeDir;
+  const logDir = defaults.logsDir;
   return {
-    isSandbox: false, sandbox: false, sandboxDir: null, tmpDir, logDir, workDir: defaults.appCache,
+    isSandbox: false, sandbox: false, sandboxDir: null, appHome: defaults.appHome, dataDir: defaults.dataDir,
+    tmpDir, logDir, workDir: defaults.dataDir,
     uiDir: defaults.uiDir, rulesDir: defaults.rulesDir, providersDir: defaults.providersDir,
-    snapshotsDir: path.join(defaults.appCache, 'snapshots'),
-    lastKnownGoodDir: path.join(defaults.appCache, 'last-known-good'),
+    snapshotsDir: path.join(defaults.dataDir, 'snapshots'),
+    lastKnownGoodDir: path.join(defaults.dataDir, 'last-known-good'),
     rulesFile: defaults.rulesFile, configFile: path.join(tmpDir, 'runtime-config.yaml'),
     pidFile: path.join(tmpDir, 'HiNetManager.pid'), metaFile: path.join(tmpDir, 'HiNetManager.meta.json'),
     hubPidFile: path.join(tmpDir, 'HiNetHub.pid'), logFile: path.join(logDir, 'HiNetManager.log'),
     cnIpFile: defaults.cnIpFile, cnDomainFile: defaults.cnDomainFile,
-    geoipMetadbFile: path.join(defaults.appCache, 'geoip.metadb'), geoipDatFile: path.join(defaults.appCache, 'geoip.dat'),
+    geoipMetadbFile: path.join(defaults.dataDir, 'geoip.metadb'), geoipDatFile: path.join(defaults.dataDir, 'geoip.dat'),
     subCacheFile: defaults.subCacheFile,
   };
 }
@@ -99,14 +101,14 @@ export const readSinglePidFile = (filePath) => {
 };
 
 export function buildSafePaths(rt, genOpts = {}, extra = []) {
-  const defaults = getDefaultPaths();
+  const defaults = getDefaultPaths(rt?.dataDir || genOpts?.dataDir || null);
   return [...new Set([
-    rt?.workDir, rt?.tmpDir, rt?.sandboxDir, rt?.providersDir, rt?.rulesDir, rt?.uiDir,
+    rt?.dataDir, rt?.workDir, rt?.tmpDir, rt?.sandboxDir, rt?.providersDir, rt?.rulesDir, rt?.uiDir,
     rt?.lastKnownGoodDir, rt?.snapshotsDir,
     rt?.configFile ? path.dirname(rt.configFile) : null,
     genOpts?.out ? path.dirname(path.resolve(genOpts.out)) : null,
-    defaults.appCache, defaults.providersDir, defaults.rulesDir, defaults.uiDir,
-    genOpts?.providersDir, genOpts?.rulesDir, genOpts?.uiDir,
+    defaults.dataDir, defaults.providersDir, defaults.rulesDir, defaults.uiDir,
+    genOpts?.dataDir, genOpts?.providersDir, genOpts?.rulesDir, genOpts?.uiDir,
     ...(Array.isArray(extra) ? extra : []),
   ].filter(Boolean))].join(path.delimiter);
 }
@@ -706,7 +708,7 @@ async function spawnHubDetached(rt, genOpts, effectiveCtl, hubPort) {
   const effectiveRulesFile = genOpts.rulesFile || rt.rulesFile;
   const hubArgs = [
     hubScript, '--port', String(hubPort), '--ctl', effectiveCtl,
-    ...(rt.sandbox ? ['--sandbox', '--sandbox-dir', rt.sandboxDir] : []),
+    ...(rt.sandbox ? ['--sandbox', '--sandbox-dir', rt.sandboxDir] : (rt.dataDir ? ['--data-dir', rt.dataDir] : [])),
     ...(effectiveRulesFile ? ['--rules', effectiveRulesFile] : []),
     ...(genOpts.portOffset ? ['--port-offset', String(genOpts.portOffset)] : []),
     ...(genOpts.forceDisableTun ? ['--force-disable-tun'] : []),
@@ -727,12 +729,15 @@ async function spawnHubDetached(rt, genOpts, effectiveCtl, hubPort) {
 
 function ensureSandboxGeoAssets(rt) {
   if (!rt?.sandbox || !rt?.workDir) return;
-  const defaults = getDefaultPaths();
+  const defaults = getDefaultPaths(rt?.dataDir || null);
+  const legacyCache = path.join(process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache'), 'HiNetManager');
+  const seedDirs = [...new Set([rt.dataDir, defaults.dataDir, legacyCache].filter(Boolean))];
   fs.mkdirSync(rt.workDir, { recursive: true });
   for (const g of ['geoip.metadb', 'geoip.dat']) {
-    const src = path.join(defaults.appCache, g);
     const dst = path.join(rt.workDir, g);
-    if (fs.existsSync(src) && !fs.existsSync(dst)) {
+    if (fs.existsSync(dst)) continue;
+    const src = seedDirs.map((d) => path.join(d, g)).find((p) => fs.existsSync(p));
+    if (src) {
       try { fs.copyFileSync(src, dst); } catch {}
     }
   }
@@ -987,21 +992,24 @@ export async function cmdHubRestart(passThroughOrOpts = [], rtArg = null, hubPor
   let hasExplicitRules = false;
   let hasExplicitProviders = false;
   let hasExplicitOffset = false;
+  let explicitDataDir = opts.dataDir || null;
   for (let i = 0; i < passThrough.length; i += 1) {
     const a = passThrough[i];
     if (a === '--sandbox') { sandboxFlag = true; continue; }
+    if (a === '--data-dir' && i + 1 < passThrough.length) explicitDataDir = path.resolve(passThrough[i + 1]);
     if (a === '--rules') hasExplicitRules = true;
     else if (a === '--providers-dir') hasExplicitProviders = true;
     else if (a === '--port-offset') hasExplicitOffset = true;
     cleanedArgs.push(a);
   }
 
+  const defaults = getDefaultPaths(explicitDataDir);
   if (!rt) {
     rt = sandboxFlag
-      ? getRuntimePaths(path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox'))
-      : getRuntimePaths();
+      ? getRuntimePaths(defaults.sandboxBaseDir, { dataDir: defaults.dataDir })
+      : getRuntimePaths(null, { dataDir: defaults.dataDir });
   } else if (sandboxFlag && !rt.sandbox) {
-    rt = getRuntimePaths(path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox'));
+    rt = getRuntimePaths(getDefaultPaths(rt.dataDir || explicitDataDir).sandboxBaseDir, { dataDir: rt.dataDir || explicitDataDir });
   }
 
   const genOpts = parseGenArgs(cleanedArgs);
@@ -1345,8 +1353,9 @@ export async function cmdDevSandbox(action = 'status', explicitBin = null, passT
   const OFFSET = 10000;
   const hubPort = DEFAULT_HUB_PORT + OFFSET;
   const sbCtl = `127.0.0.1:${19090 + OFFSET}`;
-  const sandboxDir = path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox');
-  const rt = getRuntimePaths(sandboxDir);
+  const defaults = getDefaultPaths();
+  const sandboxDir = defaults.sandboxBaseDir;
+  const rt = getRuntimePaths(sandboxDir, { dataDir: defaults.dataDir });
   if (action === 'status') {
     const st = await cmdStatus(passThrough, sbCtl, rt, hubPort);
     const corePid = readSinglePidFile(rt.pidFile);
@@ -1360,7 +1369,6 @@ export async function cmdDevSandbox(action = 'status', explicitBin = null, passT
     const core = await cmdStop(rt, passThrough);
     return { ok: true, action: 'dev-sandbox:stop', sandboxDir, core };
   }
-  const defaults = getDefaultPaths();
   fs.mkdirSync(rt.sandboxDir, { recursive: true });
   fs.mkdirSync(rt.providersDir, { recursive: true });
   const srcRules = resolveRulesFile(defaults.rulesFile, defaults);
@@ -1379,7 +1387,8 @@ export async function cmdDesktop(passThrough = []) {
     else if (a === '--status') statusOnly = true;
     else if (a === '--hub-url' && i + 1 < passThrough.length) hubUrl = passThrough[++i];
   }
-  const rt = sandbox ? getRuntimePaths(path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox')) : getRuntimePaths();
+  const defaults = getDefaultPaths();
+  const rt = sandbox ? getRuntimePaths(defaults.sandboxBaseDir, { dataDir: defaults.dataDir }) : getRuntimePaths();
   const effectiveHubUrl = hubUrl || (sandbox ? 'http://127.0.0.1:29091/' : `http://127.0.0.1:${DEFAULT_HUB_PORT}/`);
   const pidFile = path.join(rt.tmpDir, 'HiNetDesktop.pid');
   const desktopExe = process.env.HINET_DESKTOP_BIN?.trim() || path.join(REPO_ROOT, 'bin', 'HiNetDesktop.exe');

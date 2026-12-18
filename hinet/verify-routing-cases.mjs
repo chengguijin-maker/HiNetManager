@@ -15,11 +15,10 @@ const DEFAULT_CASES_PATH = path.join(__dirname, 'tests', 'routing-cases.yaml');
 
 export function parseVerifyArgs(argv) {
   const defaults = getDefaultPaths();
-  const winLogBase = process.env.DEV_LOGS?.trim() || path.join(defaults.devTmp, 'logs');
   const opts = {
-    casesPath: DEFAULT_CASES_PATH, rulesPath: path.join(__dirname, 'hinet-rules.yaml'),
+    casesPath: DEFAULT_CASES_PATH, rulesPath: defaults.rulesFile,
     category: '', live: false, json: false, help: false,
-    logPath: process.platform === 'win32' ? path.join(winLogBase, 'HiNetManager', 'HiNetManager.log') : '/mnt/c/dev/logs/HiNetManager/HiNetManager.log',
+    logPath: path.join(defaults.logsDir, 'HiNetManager.log'),
     ctlAddr: '127.0.0.1:19090', mcpUrl: 'http://127.0.0.1:8765/mcp',
   };
   for (let i = 0; i < argv.length; i += 1) {

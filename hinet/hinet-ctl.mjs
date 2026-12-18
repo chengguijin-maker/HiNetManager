@@ -31,7 +31,7 @@ async function main() {
     return;
   }
   let foreground = false, noHub = false, force = false, offline = false;
-  let explicitBin = null, snapshotId = null, hubPort = null;
+  let explicitBin = null, snapshotId = null, hubPort = null, dataDir = null;
   const pass = [];
   for (let i = 1; i < args.length; i += 1) {
     const a = args[i];
@@ -42,11 +42,14 @@ async function main() {
     else if (a === '--bin' && i + 1 < args.length) explicitBin = args[++i];
     else if (a === '--id' && i + 1 < args.length) snapshotId = args[++i];
     else if (a === '--hub-port' && i + 1 < args.length) hubPort = Number(args[++i]) || null;
-    else pass.push(a);
+    else if (a === '--data-dir' && i + 1 < args.length) {
+      dataDir = path.resolve(args[++i]);
+      pass.push('--data-dir', dataDir);
+    } else pass.push(a);
   }
 
   let out;
-  const rt = getRuntimePaths();
+  const rt = getRuntimePaths(null, { dataDir });
   const effectiveHubPort = hubPort || DEFAULT_HUB_PORT;
   if (sub === 'start') out = await cmdStart(foreground, noHub, explicitBin, pass, rt, effectiveHubPort, { force });
   else if (sub === 'stop') out = await cmdStop(rt, pass, effectiveHubPort);

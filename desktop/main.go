@@ -73,7 +73,8 @@ type selfTestReport struct {
 }
 
 func defaultUserDataDir(hubUrl string) string {
-	return resolveUserDataDir(hubUrl, os.Getenv)
+	exePath, _ := os.Executable()
+	return resolveUserDataDir(exePath, hubUrl, os.Getenv)
 }
 
 func fetchOverview(hubUrl string) (*overviewResp, error) {
