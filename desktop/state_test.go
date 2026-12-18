@@ -360,6 +360,28 @@ func TestResolveRescuePathsAndArgs(t *testing.T) {
 			t.Errorf("buildHubRestartArgs(sandbox) = %v, want %v", gotSB, wantSB)
 		}
 	})
+
+	t.Run("select_node_prefers_bundled_bin_node", func(t *testing.T) {
+		bundled := `E:\Portable\HiNetManager\bin\node.exe`
+		got := selectNodeExePath(
+			bundled,
+			func(p string) bool { return p == bundled || p == `C:\Program Files\nodejs\node.exe` },
+			func(string) (string, error) { return `C:\Program Files\nodejs\node.exe`, nil },
+			[]string{`C:\Program Files\nodejs\node.exe`},
+		)
+		if got != bundled {
+			t.Fatalf("selectNodeExePath preferred %q, want bundled %q", got, bundled)
+		}
+		gotFallback := selectNodeExePath(
+			bundled,
+			func(p string) bool { return p == `C:\Program Files\nodejs\node.exe` },
+			func(string) (string, error) { return "", nil },
+			[]string{`C:\Program Files\nodejs\node.exe`},
+		)
+		if gotFallback != `C:\Program Files\nodejs\node.exe` {
+			t.Fatalf("selectNodeExePath fallback = %q", gotFallback)
+		}
+	})
 }
 
 func TestSandboxKillIsolation(t *testing.T) {

@@ -218,6 +218,7 @@ export function deployWin(opts, deps = {}) {
   }
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);
+  cpBin(path.join(repoRoot, 'bin', 'node.exe'), path.join(opts.target, 'bin', 'node.exe'), true);
 
   const dataDir = opts.dataDir || opts.winCache || path.join(opts.target, 'data');
   const wintunCandidates = [
@@ -243,6 +244,8 @@ export function deployWin(opts, deps = {}) {
 
   const rescueScriptPath = path.join(opts.target, 'rescue.cmd');
   cp(path.join(hinetDir, 'rescue.cmd'), rescueScriptPath);
+  const startScriptPath = path.join(opts.target, 'start.cmd');
+  cp(path.join(hinetDir, 'start.cmd'), startScriptPath, true);
 
   const repoRulesPath = path.join(hinetDir, 'hinet-rules.yaml');
   const rulesTemplatePath = path.join(opts.target, 'hinet', 'hinet-rules.template.yaml');
@@ -294,6 +297,7 @@ export function deployWin(opts, deps = {}) {
     rulesPreserved: userRulesResult.rulesPreserved,
     ...(userRulesResult.backupPath ? { rulesBackupPath: userRulesResult.backupPath } : {}),
     rescueScriptPath,
+    startScriptPath,
     skippedCoreBin,
     restartRequired: hintInfo.restartRequired,
     coreRestartRequired: hintInfo.coreRestartRequired,

@@ -280,13 +280,26 @@ const makeProviderBase = (publicIf, extraOverride = {}) => ({
   override: { 'interface-name': publicIf, udp: true, 'client-fingerprint': 'chrome', ...extraOverride },
 });
 
-function resolveProviders(opts, facts, rulesCfg, defaults) {
+export function toPortableConfigPath(targetPath, baseDir, { prefixDot = false } = {}) {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return raw;
+  if (!baseDir) return raw;
+  const resolvedTarget = path.resolve(raw);
+  const resolvedBase = path.resolve(baseDir);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  if (!rel || rel === '.') return prefixDot ? '.' : '.';
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return raw;
+  const posixRel = rel.split(path.sep).join('/');
+  return prefixDot ? `./${posixRel}` : posixRel;
+}
+
+function resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir) {
   const proxyProviders = {};
   const providerErrors = [];
   if (opts.noSub) return { proxyProviders, providerErrors };
   if (opts.subFile) {
     if (!fs.existsSync(opts.subFile)) throw new Error(`未找到订阅文件: ${opts.subFile}`);
-    proxyProviders['sub-file'] = { type: 'file', path: opts.subFile, ...makeProviderBase(facts.publicIf) };
+    proxyProviders['sub-file'] = { type: 'file', path: toPortableConfigPath(opts.subFile, configBaseDir, { prefixDot: true }), ...makeProviderBase(facts.publicIf) };
     return { proxyProviders, providerErrors };
   }
   const subs = opts.subCred ? [{ id: 'sub-main', enabled: true, cred_id: opts.subCred, field: opts.credField || 'secret', interval: 3600 }] : rulesCfg.subscriptions;
@@ -294,6 +307,7 @@ function resolveProviders(opts, facts, rulesCfg, defaults) {
     if (!sub.enabled) continue;
     const id = sub.id.replace(/[^a-zA-Z0-9_-]/g, '-');
     const providerPath = path.join(opts.providersDir, `${id}.yaml`);
+    const cfgProviderPath = toPortableConfigPath(providerPath, configBaseDir, { prefixDot: true });
     if (opts.subCacheFile && fs.existsSync(opts.subCacheFile) && !fs.existsSync(providerPath)) {
       fs.mkdirSync(path.dirname(providerPath), { recursive: true });
       fs.copyFileSync(opts.subCacheFile, providerPath);
@@ -308,18 +322,18 @@ function resolveProviders(opts, facts, rulesCfg, defaults) {
       try { url = readSubscriptionUrlFromCred(sub.cred_id, sub.field || 'secret', defaults); }
       catch (err) {
         providerErrors.push(`${id}: ${err?.message || err}`);
-        if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
+        if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: cfgProviderPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
         continue;
       }
     }
-    if (url) proxyProviders[id] = { type: 'http', url, path: providerPath, interval: Number(sub.interval) || 3600, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
-    else if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: providerPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
+    if (url) proxyProviders[id] = { type: 'http', url, path: cfgProviderPath, interval: Number(sub.interval) || 3600, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
+    else if (fs.existsSync(providerPath)) proxyProviders[id] = { type: 'file', path: cfgProviderPath, ...filterFields, ...makeProviderBase(facts.publicIf, extra) };
   }
   const activeLinks = (rulesCfg.share_links || []).filter((x) => x && (typeof x === 'string' || x.enabled !== false)).map((x) => (typeof x === 'string' ? x.trim() : String(x.uri || '').trim())).filter(Boolean);
   const shareFile = path.join(opts.providersDir, 'share-links.txt');
   if (activeLinks.length > 0) {
     atomicWriteFileSync(shareFile, `${activeLinks.join('\n')}\n`);
-    proxyProviders['share-links'] = { type: 'file', path: shareFile, ...makeProviderBase(facts.publicIf) };
+    proxyProviders['share-links'] = { type: 'file', path: toPortableConfigPath(shareFile, configBaseDir, { prefixDot: true }), ...makeProviderBase(facts.publicIf) };
   } else if (fs.existsSync(shareFile)) fs.rmSync(shareFile, { force: true });
   return { proxyProviders, providerErrors };
 }
@@ -368,7 +382,7 @@ function buildIngressSection(opts, rulesCfg) {
   };
 }
 
-function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen) {
+function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen, configBaseDir) {
   const isAntiGfw = rulesCfg.profile_mode === 'cn_anti_gfw';
   const allOfficeDomains = [...rulesCfg.office_domains, ...rulesCfg.feishu_domains].map((d) => String(d || '').trim().replace(/^\+?\.?/, '')).filter(Boolean);
   const publicDns = rulesCfg.dns.public_nameservers.map((ip) => `${ip}#${facts.publicIf}`);
@@ -388,7 +402,8 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen)
     let p = path.join(opts.rulesDir, `${def.id}.mrs`);
     if (def.id === 'cn-ip' && opts.cnIpFile) p = opts.cnIpFile;
     if (def.id === 'cn-domain' && opts.cnDomainFile) p = opts.cnDomainFile;
-    ruleProviders[def.id] = { type: 'http', behavior: def.behavior, format: 'mrs', url: def.url, path: p, interval: 86400 };
+    const cfgRulePath = toPortableConfigPath(p, configBaseDir, { prefixDot: true });
+    ruleProviders[def.id] = { type: 'http', behavior: def.behavior, format: 'mrs', url: def.url, path: cfgRulePath, interval: 86400 };
   }
 
   const rules = [
@@ -539,20 +554,22 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
 }
 
 export async function generateConfig(opts) {
-  const defaults = getDefaultPaths();
+  const defaults = getDefaultPaths(opts.dataDir || null);
+  const configBaseDir = opts.workDir || opts.dataDir || defaults.dataDir;
   const rulesCfg = loadRulesFile(opts.rulesFile);
   const facts = loadNetworkFacts(opts, defaults);
-  const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults);
+  const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir);
   const hasProviders = Object.keys(proxyProviders).length > 0;
   const ing = buildIngressSection(opts, rulesCfg);
-  const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen);
+  const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen, configBaseDir);
   const eg = buildEgressSection(facts, rulesCfg, proxyProviders);
 
   const hasProcessRules = (rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0;
+  const effectiveUiDir = toPortableConfigPath(opts.uiDir, configBaseDir, { prefixDot: false });
   const cfg = {
     'mixed-port': ing.mixedPort, 'allow-lan': ing.allowLan, 'bind-address': ing.allowLan ? '*' : '127.0.0.1',
     mode: 'rule', 'log-level': 'info', ipv6: false, 'unified-delay': true, 'tcp-concurrent': true,
-    'external-controller': ing.ctlAddr, 'external-ui': opts.uiDir, secret: opts.secret,
+    'external-controller': ing.ctlAddr, 'external-ui': effectiveUiDir, secret: opts.secret,
     'geodata-mode': true, 'find-process-mode': hasProcessRules ? 'strict' : 'off',
     sniffer: rd.sniffer, tun: ing.tun, listeners: ing.listeners, 'sub-rules': ing.subRules, dns: rd.dns,
     ...(hasProviders ? { 'proxy-providers': proxyProviders } : {}),

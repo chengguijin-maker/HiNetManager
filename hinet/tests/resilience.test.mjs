@@ -954,3 +954,87 @@ test('Case 9: portable paths anchor under APP_HOME/data without DEV_CACHE/DEV_TM
     }
   }
 });
+
+// ============================================================================
+// 用例 10：配置全相对路径 + 整目录改名搬迁后直接 -t 通过 + start.cmd 静态校验
+// ============================================================================
+test('Case 10: generated config uses relative paths under dataDir and survives moving the whole directory to a new path', async () => {
+  const { generateConfig, toPortableConfigPath } = await import('../core/config.mjs');
+  assert.equal(toPortableConfigPath('/a/b/data/ui', '/a/b/data'), 'ui');
+  assert.equal(toPortableConfigPath('/a/b/data/rules/gfw.mrs', '/a/b/data', { prefixDot: true }), './rules/gfw.mrs');
+  assert.equal(toPortableConfigPath('/outside/custom.yaml', '/a/b/data', { prefixDot: true }), '/outside/custom.yaml');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-relocate-'));
+  const dirA = path.join(tmpRoot, 'original-app');
+  const dataA = path.join(dirA, 'data');
+  const dirB = path.join(tmpRoot, 'relocated-somewhere-else', 'HiNetManager');
+  const dataB = path.join(dirB, 'data');
+  try {
+    fs.mkdirSync(path.join(dataA, 'ui'), { recursive: true });
+    fs.mkdirSync(path.join(dataA, 'rules'), { recursive: true });
+    fs.mkdirSync(path.join(dataA, 'providers'), { recursive: true });
+    fs.mkdirSync(path.join(dataA, 'last-known-good'), { recursive: true });
+    fs.writeFileSync(path.join(dataA, 'ui', 'index.html'), '<html>ok</html>\n');
+    fs.writeFileSync(path.join(dataA, 'providers', 'sub-main.yaml'), 'proxies:\n  - { name: demo, type: http, server: 127.0.0.1, port: 18080 }\n');
+
+    // 从只读种子拷贝 .mrs 与 geoip（供真实 HiNetManager -t 离线验证）
+    const legacyCache = path.join(process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache'), 'HiNetManager');
+    for (const f of ['gfw.mrs', 'cn-ip.mrs', 'cn-domain.mrs', 'private-domain.mrs']) {
+      const s = path.join(legacyCache, 'rules', f);
+      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(dataA, 'rules', f));
+    }
+    for (const g of ['geoip.metadb', 'geoip.dat']) {
+      const s = path.join(legacyCache, g);
+      if (fs.existsSync(s)) fs.copyFileSync(s, path.join(dataA, g));
+    }
+
+    const rulesPath = path.join(dataA, 'hinet-rules.yaml');
+    createIsolatedRules(rulesPath, {
+      subscriptions: [{ id: 'sub-main', name: '本地缓存', enabled: true, url: '', cred_id: '' }],
+    });
+    const outCfgA = path.join(dataA, 'last-known-good', 'runtime-config.yaml');
+    const genOpts = parseGenArgs([
+      '--platform', 'wsl',
+      '--data-dir', dataA,
+      '--rules', rulesPath,
+      '--port-offset', '29000',
+      '--force-disable-tun',
+      '--skip-adapter-probe',
+      '--out', outCfgA,
+    ]);
+    const { cfg, yamlText } = await generateConfig(genOpts);
+
+    // 验证配置内全部为相对路径，不含源绝对路径
+    assert.equal(cfg['external-ui'], 'ui');
+    assert.equal(cfg['rule-providers'].gfw.path, './rules/gfw.mrs');
+    assert.equal(cfg['rule-providers']['cn-domain'].path, './rules/cn-domain.mrs');
+    assert.equal(cfg['proxy-providers']['sub-main'].path, './providers/sub-main.yaml');
+    assert.equal(yamlText.includes(dirA), false, 'generated portable config must not hardcode original app path');
+
+    // 整目录搬迁至全新路径 B（原路径 A 不再存在）
+    fs.mkdirSync(path.dirname(dirB), { recursive: true });
+    fs.renameSync(dirA, dirB);
+    assert.equal(fs.existsSync(dirA), false);
+    assert.equal(fs.existsSync(dataB), true);
+
+    // 直接使用搬迁后的目录 B 离线校验（不重新生成配置）
+    const outCfgB = path.join(dataB, 'last-known-good', 'runtime-config.yaml');
+    execFileSync(LINUX_BIN, ['-t', '-d', dataB, '-f', outCfgB], {
+      encoding: 'utf8',
+      env: { ...process.env, SAFE_PATHS: dataB },
+      timeout: 15000,
+    });
+
+    // 验证 start.cmd 编码、CRLF、优先 bin\node.exe 与无 Node 离线降级逻辑
+    const startPath = path.join(REPO_ROOT, 'hinet', 'start.cmd');
+    const buf = fs.readFileSync(startPath);
+    assert.equal(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, 'start.cmd must not have BOM');
+    const txt = buf.toString('utf8');
+    assert.ok(txt.includes('\r\n'), 'start.cmd must use CRLF');
+    assert.equal(txt.replace(/\r\n/g, '').includes('\n'), false, 'start.cmd must not contain bare LF');
+    assert.ok(txt.includes('%BIN_DIR%\\node.exe'), 'start.cmd must prefer bundled bin\\node.exe');
+    assert.ok(txt.includes('--restore'), 'start.cmd must fall back to rescue.cmd --restore when node is absent');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
