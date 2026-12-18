@@ -1,19 +1,28 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyPortOffset, generateConfig, getDefaultPaths, loadNetworkFacts, loadRulesFile, parseGenArgs } from './config.mjs';
+import YAML from 'yaml';
 import {
-  cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs, countWinDesktopProcesses, execFileAsync, filterOrphanPids,
-  findWinHiNetPid, findWinHubPid, inspectFileFreshness, inspectWinBatchAsync, isPidAlive, isWinAdmin,
-  killWinProcessTree, listWinHiNetProcesses, probeTcpPort, querySysProxyAsync,
-  resolveGsudoPath, resolveRuntimeDir, sleep,
+  applyPortOffset, generateConfig, getDefaultPaths, loadNetworkFacts,
+  loadRulesFile, parseGenArgs, resolveRulesFile,
+} from './config.mjs';
+import {
+  atomicWriteFileSync, cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs,
+  countWinDesktopProcesses, execFileAsync, filterOrphanPids, findWinHiNetPid, findWinHubPid,
+  inspectFileFreshness, inspectWinBatchAsync, isPidAlive, isWinAdmin, killWinProcessTree,
+  listWinHiNetProcesses, probeTcpPort, querySysProxyAsync, resolveGsudoPath,
+  resolveRuntimeDir, sleep, stopPidGracefully,
 } from './sys.mjs';
 import { disableSysProxy, enableSysProxy } from '../sysproxy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
 export const DEFAULT_HUB_PORT = 19091;
+
+const configLockStorage = new AsyncLocalStorage();
 
 export function getRuntimePaths(sandboxDir = null) {
   const defaults = getDefaultPaths();
@@ -23,6 +32,7 @@ export function getRuntimePaths(sandboxDir = null) {
       isSandbox: true, sandbox: true, sandboxDir: sb, tmpDir: sb, logDir: sb, workDir: sb,
       uiDir: defaults.uiDir, rulesDir: defaults.rulesDir,
       providersDir: path.join(sb, 'providers'), snapshotsDir: path.join(sb, 'snapshots'),
+      lastKnownGoodDir: path.join(sb, 'last-known-good'),
       rulesFile: path.join(sb, 'hinet-rules.yaml'), configFile: path.join(sb, 'runtime-config.yaml'),
       pidFile: path.join(sb, 'HiNetManager.pid'), metaFile: path.join(sb, 'HiNetManager.meta.json'),
       hubPidFile: path.join(sb, 'HiNetHub.pid'), logFile: path.join(sb, 'HiNetManager.log'),
@@ -37,6 +47,7 @@ export function getRuntimePaths(sandboxDir = null) {
     isSandbox: false, sandbox: false, sandboxDir: null, tmpDir, logDir, workDir: defaults.appCache,
     uiDir: defaults.uiDir, rulesDir: defaults.rulesDir, providersDir: defaults.providersDir,
     snapshotsDir: path.join(defaults.appCache, 'snapshots'),
+    lastKnownGoodDir: path.join(defaults.appCache, 'last-known-good'),
     rulesFile: defaults.rulesFile, configFile: path.join(tmpDir, 'runtime-config.yaml'),
     pidFile: path.join(tmpDir, 'HiNetManager.pid'), metaFile: path.join(tmpDir, 'HiNetManager.meta.json'),
     hubPidFile: path.join(tmpDir, 'HiNetHub.pid'), logFile: path.join(logDir, 'HiNetManager.log'),
@@ -61,16 +72,22 @@ const probeApi = (ctlAddr, secret, apiPath, method = 'GET', bodyObj = null, time
   return fetch(`http://${ctlAddr}${apiPath}`, init);
 };
 
-async function waitForReady(ctlAddr, secret, timeoutMs = 15000) {
+async function waitForReady(ctlAddr, secret, timeoutMs = 15000, { checkUi = false, probeApiFn = probeApi, sleepFn = sleep } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastErr = '';
   while (Date.now() < deadline) {
     try {
-      const [ver, ui] = await Promise.all([probeApi(ctlAddr, secret, '/version'), probeApi(ctlAddr, secret, '/ui/')]);
-      if (ver.ok && ui.ok) return await ver.json();
-      lastErr = `HTTP version=${ver.status}, ui=${ui.status}`;
+      const ver = await probeApiFn(ctlAddr, secret, '/version');
+      if (ver.ok) {
+        if (!checkUi) return await ver.json();
+        const ui = await probeApiFn(ctlAddr, secret, '/ui/');
+        if (ui.ok) return await ver.json();
+        lastErr = `HTTP version=${ver.status}, ui=${ui.status}`;
+      } else {
+        lastErr = `HTTP version=${ver.status}`;
+      }
     } catch (err) { lastErr = err?.message || String(err); }
-    await sleep(250);
+    await sleepFn(250);
   }
   throw new Error(`等待 Controller/WebUI 就绪超时 (${timeoutMs}ms): ${lastErr}`);
 }
@@ -85,12 +102,233 @@ export function buildSafePaths(rt, genOpts = {}, extra = []) {
   const defaults = getDefaultPaths();
   return [...new Set([
     rt?.workDir, rt?.tmpDir, rt?.sandboxDir, rt?.providersDir, rt?.rulesDir, rt?.uiDir,
+    rt?.lastKnownGoodDir, rt?.snapshotsDir,
     rt?.configFile ? path.dirname(rt.configFile) : null,
     genOpts?.out ? path.dirname(path.resolve(genOpts.out)) : null,
     defaults.appCache, defaults.providersDir, defaults.rulesDir, defaults.uiDir,
     genOpts?.providersDir, genOpts?.rulesDir, genOpts?.uiDir,
     ...(Array.isArray(extra) ? extra : []),
   ].filter(Boolean))].join(path.delimiter);
+}
+
+function readLockInfoSafe(lockPath) {
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const st = fs.statSync(lockPath);
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch {}
+    return { exists: true, raw, parsed, mtimeMs: st.mtimeMs };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, raw: '', parsed: null, mtimeMs: 0 };
+    return { exists: true, raw: '', parsed: null, mtimeMs: 0 };
+  }
+}
+
+export async function withConfigLock(rt, fn, opts = {}) {
+  const lockDir = rt?.tmpDir || rt?.sandboxDir || rt?.workDir || os.tmpdir();
+  const lockPath = path.resolve(lockDir, 'config.lock');
+  const held = configLockStorage.getStore();
+  if (held && held.has(lockPath)) {
+    return await fn();
+  }
+
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? Number(opts.timeoutMs) : 15000;
+  const staleMs = Number.isFinite(opts.staleMs) ? Number(opts.staleMs) : 60000;
+  const retryIntervalMs = Number.isFinite(opts.retryIntervalMs) ? Number(opts.retryIntervalMs) : 100;
+  const reason = String(opts.reason || 'config-op');
+  const isPidAliveFn = opts.isPidAliveFn || isPidAlive;
+  const sleepFn = opts.sleepFn || sleep;
+
+  fs.mkdirSync(lockDir, { recursive: true });
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+  const payload = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), reason, token }, null, 2);
+  const deadline = Date.now() + timeoutMs;
+
+  let acquired = false;
+  let lastHolder = null;
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try {
+        fs.writeFileSync(fd, `${payload}\n`, 'utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+    }
+
+    const info = readLockInfoSafe(lockPath);
+    if (!info.exists) continue;
+
+    lastHolder = info.parsed || null;
+    const now = Date.now();
+    let isStale = false;
+    if (info.parsed && Number.isInteger(Number(info.parsed.pid))) {
+      const holderPid = Number(info.parsed.pid);
+      const startedMs = info.parsed.startedAt ? Date.parse(info.parsed.startedAt) : NaN;
+      if (!isPidAliveFn(holderPid)) isStale = true;
+      else if (Number.isFinite(startedMs) && (now - startedMs) > staleMs) isStale = true;
+    } else if (info.mtimeMs > 0 && (now - info.mtimeMs) > Math.min(staleMs, 5000)) {
+      isStale = true;
+    }
+
+    if (isStale) {
+      const verify = readLockInfoSafe(lockPath);
+      if (verify.exists && verify.raw === info.raw) {
+        try { fs.rmSync(lockPath, { force: true }); } catch {}
+      }
+      continue;
+    }
+
+    if (Date.now() >= deadline) {
+      const holderDesc = lastHolder ? `pid=${lastHolder.pid}, reason=${lastHolder.reason || 'unknown'}, startedAt=${lastHolder.startedAt || 'unknown'}` : 'unknown';
+      const err = new Error(`获取配置写锁超时 (${timeoutMs}ms): ${lockPath} (${holderDesc})`);
+      err.code = 'CONFIG_LOCK_TIMEOUT';
+      err.lockPath = lockPath;
+      err.holder = lastHolder;
+      throw err;
+    }
+    await sleepFn(retryIntervalMs);
+  }
+
+  const nextHeld = new Set(held || []);
+  nextHeld.add(lockPath);
+  try {
+    return await configLockStorage.run(nextHeld, fn);
+  } finally {
+    try {
+      const cur = readLockInfoSafe(lockPath);
+      if (cur.exists && cur.parsed?.token === token) {
+        fs.rmSync(lockPath, { force: true });
+      }
+    } catch {}
+  }
+}
+
+export async function probeKernelControlWithRetry({
+  ctlAddr,
+  secret = '',
+  retries = 3,
+  intervalMs = 1000,
+  probeApiFn = probeApi,
+  sleepFn = sleep,
+} = {}) {
+  const maxAttempts = Math.max(1, Number(retries) || 1);
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await probeApiFn(ctlAddr, secret, '/version', 'GET', null, 2000);
+      if (res?.ok) return { ok: true, attempts: attempt, lastError: null };
+      lastError = `HTTP ${res?.status ?? 'unknown'}`;
+    } catch (err) {
+      lastError = err?.message || String(err);
+    }
+    if (attempt < maxAttempts && intervalMs > 0) await sleepFn(intervalMs);
+  }
+  return { ok: false, attempts: maxAttempts, lastError };
+}
+
+export async function verifyKernelPostApply({
+  ctlAddr,
+  secret = '',
+  mixedPort = null,
+  officePort = null,
+  expectTun = false,
+  rt = null,
+  timeoutMs = 5000,
+  retryIntervalMs = 200,
+  probeApiFn = probeApi,
+  probeTcpPortFn = probeTcpPort,
+  sleepFn = sleep,
+} = {}) {
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  let lastFailures = [];
+
+  while (true) {
+    const failures = [];
+    let version = null;
+    let configsData = null;
+
+    const [verOut, cfgOut, mixedUp, officeUp] = await Promise.all([
+      Promise.resolve().then(() => probeApiFn(ctlAddr, secret, '/version', 'GET', null, 2000)).catch((e) => ({ _err: e })),
+      Promise.resolve().then(() => probeApiFn(ctlAddr, secret, '/configs', 'GET', null, 2000)).catch((e) => ({ _err: e })),
+      mixedPort ? Promise.resolve().then(() => probeTcpPortFn(mixedPort)).catch(() => false) : Promise.resolve(true),
+      officePort ? Promise.resolve().then(() => probeTcpPortFn(officePort)).catch(() => false) : Promise.resolve(true),
+    ]);
+
+    if (verOut?._err) failures.push(`/version 不可达: ${verOut._err?.message || verOut._err}`);
+    else if (!verOut?.ok) failures.push(`/version 返回 HTTP ${verOut?.status ?? 'unknown'}`);
+    else {
+      try { version = await verOut.json(); } catch { version = {}; }
+    }
+
+    if (cfgOut?._err) failures.push(`/configs 不可达: ${cfgOut._err?.message || cfgOut._err}`);
+    else if (!cfgOut?.ok) failures.push(`/configs 返回 HTTP ${cfgOut?.status ?? 'unknown'}`);
+    else {
+      try { configsData = await cfgOut.json(); } catch { failures.push('/configs 返回非法 JSON'); }
+    }
+
+    if (mixedPort && !mixedUp) failures.push(`mixedPort(${mixedPort}) TCP 不可连`);
+    if (officePort && !officeUp) failures.push(`officePort(${officePort}) TCP 不可连`);
+    if (expectTun && configsData && configsData?.tun?.enable !== true) {
+      failures.push(`预期 TUN 开启但内核返回 tun.enable=${String(configsData?.tun?.enable)}`);
+    }
+
+    if (failures.length === 0) {
+      return {
+        ok: true,
+        sandbox: Boolean(rt?.sandbox),
+        version,
+        tunEnabled: Boolean(configsData?.tun?.enable),
+        ports: {
+          ...(mixedPort ? { [mixedPort]: true } : {}),
+          ...(officePort ? { [officePort]: true } : {}),
+        },
+      };
+    }
+
+    lastFailures = failures;
+    if (Date.now() >= deadline) break;
+    await sleepFn(retryIntervalMs);
+  }
+
+  const err = new Error(`上线后本机确定性校验失败: ${lastFailures.join('; ')}`);
+  err.code = 'POST_APPLY_VERIFY_FAILED';
+  err.failures = lastFailures;
+  throw err;
+}
+
+export function saveLastKnownGood(rt, { configFile = null, rulesFile = null, reason = 'verified', takeoverMode = null } = {}) {
+  const lkgDir = rt?.lastKnownGoodDir;
+  if (!lkgDir) return { saved: false, dir: null, meta: null };
+  fs.mkdirSync(lkgDir, { recursive: true });
+
+  const srcConfig = configFile || rt.configFile;
+  const srcRules = resolveRulesFile(rulesFile || rt.rulesFile);
+
+  if (srcConfig && fs.existsSync(srcConfig)) {
+    atomicWriteFileSync(path.join(lkgDir, 'runtime-config.yaml'), fs.readFileSync(srcConfig));
+  }
+  if (srcRules && fs.existsSync(srcRules)) {
+    atomicWriteFileSync(path.join(lkgDir, 'hinet-rules.yaml'), fs.readFileSync(srcRules));
+  }
+
+  let resolvedTakeoverMode = takeoverMode;
+  if (!resolvedTakeoverMode && srcRules && fs.existsSync(srcRules)) {
+    try { resolvedTakeoverMode = loadRulesFile(srcRules).takeover_mode; } catch {}
+  }
+
+  const meta = {
+    savedAt: new Date().toISOString(),
+    reason,
+    takeover_mode: resolvedTakeoverMode || null,
+  };
+  atomicWriteFileSync(path.join(lkgDir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
+  return { saved: true, dir: lkgDir, meta };
 }
 
 function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts = {}) {
@@ -132,7 +370,7 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
       const safePaths = buildSafePaths(rt, genOpts);
       const child = spawn(binPath, ['-d', rt.workDir, '-f', stage2Path], { stdio: 'ignore', windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths } });
       try {
-        await waitForReady(sbCtl, genOpts.secret, 12000);
+        await waitForReady(sbCtl, genOpts.secret, 12000, { checkUi: false });
         for (const ep of ['/version', '/proxies', '/providers/proxies', '/providers/rules']) {
           const r = await probeApi(sbCtl, genOpts.secret, ep);
           sandboxApi[ep] = r.status;
@@ -161,13 +399,21 @@ export function createSnapshot(rt, rulesPath, reason = 'manual', overrideRulesCo
   const id = new Date().toISOString().replace(/[:.]/g, '-');
   const dir = path.join(rt.snapshotsDir, id);
   fs.mkdirSync(dir, { recursive: true });
-  if (overrideRulesContent !== null) fs.writeFileSync(path.join(dir, 'hinet-rules.yaml'), overrideRulesContent, 'utf8');
-  else if (fs.existsSync(rulesPath)) fs.copyFileSync(rulesPath, path.join(dir, 'hinet-rules.yaml'));
-  if (fs.existsSync(rt.configFile)) fs.copyFileSync(rt.configFile, path.join(dir, 'runtime-config.yaml'));
-  const shareTxt = path.join(rt.providersDir, 'share-links.txt');
-  if (fs.existsSync(shareTxt)) fs.copyFileSync(shareTxt, path.join(dir, 'share-links.txt'));
+  if (overrideRulesContent !== null) {
+    atomicWriteFileSync(path.join(dir, 'hinet-rules.yaml'), overrideRulesContent);
+  } else {
+    const srcRules = resolveRulesFile(rulesPath);
+    if (srcRules && fs.existsSync(srcRules)) atomicWriteFileSync(path.join(dir, 'hinet-rules.yaml'), fs.readFileSync(srcRules));
+  }
+  if (rt.configFile && fs.existsSync(rt.configFile)) {
+    atomicWriteFileSync(path.join(dir, 'runtime-config.yaml'), fs.readFileSync(rt.configFile));
+  }
+  const shareTxt = rt.providersDir ? path.join(rt.providersDir, 'share-links.txt') : null;
+  if (shareTxt && fs.existsSync(shareTxt)) {
+    atomicWriteFileSync(path.join(dir, 'share-links.txt'), fs.readFileSync(shareTxt));
+  }
   const meta = { id, createdAt: new Date().toISOString(), reason };
-  fs.writeFileSync(path.join(dir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
+  atomicWriteFileSync(path.join(dir, 'meta.json'), `${JSON.stringify(meta, null, 2)}\n`);
   const all = listSnapshots(rt);
   for (const old of all.slice(20)) fs.rmSync(path.join(rt.snapshotsDir, old.id), { recursive: true, force: true });
   return meta;
@@ -180,10 +426,10 @@ export function restoreSnapshotFiles(rt, snapshotId, rulesFile) {
   const dir = path.join(rt.snapshotsDir, targetId);
   if (!fs.existsSync(dir)) throw new Error(`未找到快照: ${targetId}`);
   const snapRules = path.join(dir, 'hinet-rules.yaml');
-  if (fs.existsSync(snapRules)) fs.copyFileSync(snapRules, rulesFile);
+  if (fs.existsSync(snapRules)) atomicWriteFileSync(rulesFile, fs.readFileSync(snapRules));
   const snapShare = path.join(dir, 'share-links.txt');
   const dstShare = path.join(rt.providersDir, 'share-links.txt');
-  if (fs.existsSync(snapShare)) { fs.mkdirSync(path.dirname(dstShare), { recursive: true }); fs.copyFileSync(snapShare, dstShare); }
+  if (fs.existsSync(snapShare)) atomicWriteFileSync(dstShare, fs.readFileSync(snapShare));
   else if (fs.existsSync(dstShare)) fs.rmSync(dstShare, { force: true });
   return { restoredId: targetId };
 }
@@ -203,42 +449,196 @@ function syncSystemProxyForMode(rulesCfg, genOpts, rt) {
   return disableSysProxy(mixedHostPort);
 }
 
-export async function safeApplyAndReload(genOpts, explicitBin = null, reason = 'reload', options = {}) {
-  const rt = options.rt || getRuntimePaths();
-  const binPath = resolveBinaryPath(explicitBin);
-  const rulesFile = genOpts.rulesFile || rt.rulesFile;
-  const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+async function performAutoRollbackInLock({
+  rt, snapId, rulesFile, previousRulesContent, effectiveCtl, secret, probeApiFn,
+}) {
+  const lkgCfg = rt?.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'runtime-config.yaml') : null;
+  const lkgRules = rt?.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'hinet-rules.yaml') : null;
+  const snapDir = snapId && rt?.snapshotsDir ? path.join(rt.snapshotsDir, snapId) : null;
+  const snapCfg = snapDir ? path.join(snapDir, 'runtime-config.yaml') : null;
+  const snapRules = snapDir ? path.join(snapDir, 'hinet-rules.yaml') : null;
 
-  const dryRun = await runDryRun(genOpts, binPath, rt, { sandbox: options.sandbox !== false });
-  const steps = [...(dryRun.steps || [])];
-
-  const tSnap = Date.now();
-  const snap = createSnapshot(rt, rulesFile, reason, options.previousRulesContent ?? null);
-  steps.push({ name: 'snapshot_saved', ok: true, detail: snap.id, ms: Date.now() - tSnap });
-
-  const tGen = Date.now();
-  const { summary } = await generateConfig({ ...genOpts, rulesFile, out: rt.configFile });
-  steps.push({ name: 'write_runtime_config', ok: true, detail: rt.configFile, ms: Date.now() - tGen });
-
-  const tReload = Date.now();
-  const res = await probeApi(effectiveCtl, genOpts.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
-  if (!res.ok) {
-    const body = await res.text();
-    steps.push({ name: 'kernel_hot_reload', ok: false, detail: `HTTP ${res.status}`, ms: Date.now() - tReload });
-    throw new Error(`Controller PUT /configs?force=true 失败 (HTTP ${res.status}): ${body}`);
+  let rollbackSource = 'none';
+  let fallbackCfgPath = null;
+  if (lkgCfg && fs.existsSync(lkgCfg)) {
+    rollbackSource = 'last-known-good';
+    fallbackCfgPath = lkgCfg;
+  } else if (snapCfg && fs.existsSync(snapCfg)) {
+    rollbackSource = `snapshot:${snapId}`;
+    fallbackCfgPath = snapCfg;
   }
-  await waitForReady(effectiveCtl, genOpts.secret, 5000);
-  steps.push({ name: 'kernel_hot_reload', ok: true, detail: 'PUT /configs?force=true + 5s 自检通过', ms: Date.now() - tReload });
 
-  const sysproxy = syncSystemProxyForMode(loadRulesFile(rulesFile), genOpts, rt);
-  const pidState = readSinglePidFile(rt.pidFile);
-  return { ok: true, reloaded: true, method: 'rc_api', snapshotId: snap.id, pid: pidState?.pid ?? null, pidUnchanged: Boolean(pidState?.alive), dryRun: { stage1: dryRun.stage1, stage2: dryRun.stage2 }, sysproxy, summary, steps };
+  let rulesRestored = false;
+  try {
+    if (rollbackSource === 'last-known-good' && lkgRules && fs.existsSync(lkgRules)) {
+      atomicWriteFileSync(rulesFile, fs.readFileSync(lkgRules));
+      rulesRestored = true;
+    } else if (previousRulesContent !== null && previousRulesContent !== undefined && previousRulesContent !== '') {
+      atomicWriteFileSync(rulesFile, previousRulesContent);
+      rulesRestored = true;
+    } else if (snapRules && fs.existsSync(snapRules)) {
+      atomicWriteFileSync(rulesFile, fs.readFileSync(snapRules));
+      rulesRestored = true;
+    }
+  } catch {}
+
+  if (!fallbackCfgPath) {
+    return { autoRolledBack: false, rollbackSource: 'none', rulesRestored, rollbackError: '未找到 last-known-good 或快照 runtime-config.yaml' };
+  }
+
+  try {
+    atomicWriteFileSync(rt.configFile, fs.readFileSync(fallbackCfgPath));
+    const rbRes = await probeApiFn(effectiveCtl, secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+    if (!rbRes?.ok) {
+      const body = typeof rbRes?.text === 'function' ? await rbRes.text().catch(() => '') : '';
+      return {
+        autoRolledBack: false,
+        rollbackSource,
+        rulesRestored,
+        rollbackError: `回退 PUT /configs?force=true 失败 (HTTP ${rbRes?.status ?? 'unknown'}): ${body}`,
+      };
+    }
+    return { autoRolledBack: true, rollbackSource, rulesRestored, rollbackError: null };
+  } catch (rbErr) {
+    return {
+      autoRolledBack: false,
+      rollbackSource,
+      rulesRestored,
+      rollbackError: rbErr?.message || String(rbErr),
+    };
+  }
 }
 
-export function decideKernelStartAction({ apiOk = false, winPid = null, pidFileState = null, platform = process.platform } = {}) {
-  const realPid = platform === 'win32' ? (winPid || (pidFileState?.alive ? pidFileState.pid : null)) : (pidFileState?.alive ? pidFileState.pid : null);
-  if (apiOk && realPid) return { mode: 'adopt', realPid, stalePid: null };
+export async function safeApplyAndReload(genOpts, explicitBin = null, reason = 'reload', options = {}) {
+  const rt = options.rt || getRuntimePaths();
+  return withConfigLock(rt, async () => {
+    const binPath = options.skipDryRun ? null : resolveBinaryPath(explicitBin);
+    const rulesFile = genOpts.rulesFile || rt.rulesFile;
+    const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+    const effectiveMixed = applyPortOffset(genOpts.portMixed, genOpts.portOffset);
+    const effectiveOffice = applyPortOffset(genOpts.portOffice, genOpts.portOffset);
+    const probeApiFn = options.probeApiFn || probeApi;
+    const probeTcpPortFn = options.probeTcpPortFn || probeTcpPort;
+    const sleepFn = options.sleepFn || sleep;
+
+    const dryRun = options.skipDryRun
+      ? { stage1: 'skipped', stage2: 'skipped', steps: [] }
+      : await runDryRun({ ...genOpts, rulesFile }, binPath, rt, { sandbox: options.sandbox !== false });
+    const steps = [...(dryRun.steps || [])];
+
+    const rulesCfg = loadRulesFile(rulesFile);
+    const expectTun = options.expectTun !== undefined
+      ? Boolean(options.expectTun)
+      : (rulesCfg.takeover_mode === 'tun' && !genOpts.forceDisableTun && !rt.sandbox);
+
+    const tSnap = Date.now();
+    const snap = createSnapshot(rt, rulesFile, reason, options.previousRulesContent ?? null);
+    steps.push({ name: 'snapshot_saved', ok: true, detail: snap.id, ms: Date.now() - tSnap });
+
+    const tGen = Date.now();
+    const { summary } = await generateConfig({ ...genOpts, rulesFile, out: rt.configFile });
+    steps.push({ name: 'write_runtime_config', ok: true, detail: rt.configFile, ms: Date.now() - tGen });
+
+    const tReload = Date.now();
+    try {
+      const res = await probeApiFn(effectiveCtl, genOpts.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+      if (!res?.ok) {
+        const body = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
+        steps.push({ name: 'kernel_hot_reload', ok: false, detail: `HTTP ${res?.status ?? 'unknown'}`, ms: Date.now() - tReload });
+        const err = new Error(`Controller PUT /configs?force=true 失败 (HTTP ${res?.status ?? 'unknown'}): ${body}`);
+        err.code = 'KERNEL_RELOAD_FAILED';
+        throw err;
+      }
+      steps.push({ name: 'kernel_hot_reload', ok: true, detail: 'PUT /configs?force=true 已接受', ms: Date.now() - tReload });
+
+      const tVerify = Date.now();
+      const verifyFn = options.verifyFn || verifyKernelPostApply;
+      await verifyFn({
+        ctlAddr: effectiveCtl,
+        secret: genOpts.secret,
+        mixedPort: effectiveMixed,
+        officePort: effectiveOffice,
+        expectTun,
+        rt,
+        timeoutMs: options.verifyTimeoutMs ?? 5000,
+        retryIntervalMs: options.verifyRetryIntervalMs ?? 200,
+        probeApiFn,
+        probeTcpPortFn,
+        sleepFn,
+      });
+      steps.push({ name: 'post_apply_verify', ok: true, detail: `本机确定性校验通过 (expectTun=${expectTun})`, ms: Date.now() - tVerify });
+    } catch (reloadErr) {
+      const tRb = Date.now();
+      const rb = await performAutoRollbackInLock({
+        rt,
+        snapId: snap.id,
+        rulesFile,
+        previousRulesContent: options.previousRulesContent ?? null,
+        effectiveCtl,
+        secret: genOpts.secret,
+        probeApiFn,
+      });
+      steps.push({
+        name: 'auto_rollback',
+        ok: rb.autoRolledBack,
+        detail: rb.autoRolledBack ? `已自动回退 (${rb.rollbackSource})` : (rb.rollbackError || '回退失败'),
+        ms: Date.now() - tRb,
+      });
+      reloadErr.autoRolledBack = rb.autoRolledBack;
+      reloadErr.rollbackSource = rb.rollbackSource;
+      reloadErr.rollbackError = rb.rollbackError;
+      reloadErr.steps = steps;
+      throw reloadErr;
+    }
+
+    const tLkg = Date.now();
+    const lkg = saveLastKnownGood(rt, {
+      configFile: rt.configFile,
+      rulesFile,
+      reason,
+      takeoverMode: rulesCfg.takeover_mode,
+    });
+    steps.push({ name: 'last_known_good_saved', ok: lkg.saved, detail: lkg.dir || 'skipped', ms: Date.now() - tLkg });
+
+    const sysproxy = syncSystemProxyForMode(rulesCfg, genOpts, rt);
+    const pidState = readSinglePidFile(rt.pidFile);
+    return {
+      ok: true,
+      reloaded: true,
+      verified: true,
+      method: 'rc_api',
+      snapshotId: snap.id,
+      lastKnownGoodDir: lkg.dir,
+      pid: pidState?.pid ?? null,
+      pidUnchanged: Boolean(pidState?.alive),
+      dryRun: { stage1: dryRun.stage1, stage2: dryRun.stage2 },
+      sysproxy,
+      summary,
+      steps,
+    };
+  }, { reason: `apply:${reason}`, ...(options.lockOpts || {}) });
+}
+
+export function decideKernelStartAction({
+  apiOk = false,
+  winPid = null,
+  pidFileState = null,
+  platform = process.platform,
+  proxyPortsListening = false,
+  force = false,
+} = {}) {
+  const aliveFilePid = pidFileState?.alive ? pidFileState.pid : null;
+  const realPid = platform === 'win32' ? (winPid || aliveFilePid) : aliveFilePid;
+  if (apiOk) return { mode: 'adopt', realPid: realPid || null, stalePid: null };
+  if (!apiOk && proxyPortsListening) {
+    if (force) {
+      if (realPid) return { mode: 'cleanup_stale', realPid: null, stalePid: realPid };
+      return { mode: 'fresh_start', realPid: null, stalePid: null };
+    }
+    return { mode: 'abort_busy', realPid: realPid || null, stalePid: null };
+  }
   if (!apiOk && platform === 'win32' && winPid) return { mode: 'cleanup_stale', realPid: null, stalePid: winPid };
+  if (!apiOk && platform !== 'win32' && aliveFilePid) return { mode: 'cleanup_stale', realPid: null, stalePid: aliveFilePid };
   return { mode: 'fresh_start', realPid: null, stalePid: null };
 }
 
@@ -288,24 +688,78 @@ export function ensureDesktopTrayRunning(rt, hubPort = DEFAULT_HUB_PORT, {
   fs.mkdirSync(rt.tmpDir, { recursive: true });
   const c = spawnFn(desktopExe, ['--hub-url', hubUrl, '--minimized'], getDesktopSpawnOptions(true));
   c?.unref?.();
-  if (c?.pid) fs.writeFileSync(pidFile, `${c.pid}\n`, 'utf8');
+  if (c?.pid) atomicWriteFileSync(pidFile, `${c.pid}\n`);
   return { ok: true, started: true, alreadyRunning: false, pid: c?.pid ?? null, hubUrl };
 }
 
-async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foreground, noHub) {
+async function isHubReachable(hubPort) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${hubPort}/api/overview`, { signal: AbortSignal.timeout(1000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function spawnHubDetached(rt, genOpts, effectiveCtl, hubPort) {
+  const hubScript = path.join(REPO_ROOT, 'hinet', 'hub-server.mjs');
+  const effectiveRulesFile = genOpts.rulesFile || rt.rulesFile;
+  const hubArgs = [
+    hubScript, '--port', String(hubPort), '--ctl', effectiveCtl,
+    ...(rt.sandbox ? ['--sandbox', '--sandbox-dir', rt.sandboxDir] : []),
+    ...(effectiveRulesFile ? ['--rules', effectiveRulesFile] : []),
+    ...(genOpts.portOffset ? ['--port-offset', String(genOpts.portOffset)] : []),
+    ...(genOpts.forceDisableTun ? ['--force-disable-tun'] : []),
+    ...(genOpts.secret ? ['--secret', genOpts.secret] : []),
+  ];
+  const hc = spawn(process.execPath, hubArgs, { detached: true, stdio: 'ignore', windowsHide: true });
+  hc.unref();
+  atomicWriteFileSync(rt.hubPidFile, `${hc.pid}\n`);
+  const dl = Date.now() + 8000;
+  let hubReady = false;
+  while (Date.now() < dl && !hubReady) {
+    hubReady = await isHubReachable(hubPort);
+    if (!hubReady) await sleep(200);
+  }
+  if (!hubReady) throw new Error(`等待 Hub 控制台就绪超时 (127.0.0.1:${hubPort})`);
+  return { pid: hc.pid };
+}
+
+function ensureSandboxGeoAssets(rt) {
+  if (!rt?.sandbox || !rt?.workDir) return;
+  const defaults = getDefaultPaths();
+  fs.mkdirSync(rt.workDir, { recursive: true });
+  for (const g of ['geoip.metadb', 'geoip.dat']) {
+    const src = path.join(defaults.appCache, g);
+    const dst = path.join(rt.workDir, g);
+    if (fs.existsSync(src) && !fs.existsSync(dst)) {
+      try { fs.copyFileSync(src, dst); } catch {}
+    }
+  }
+}
+
+async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foreground, noHub, launchOpts = {}) {
   const safePaths = buildSafePaths(rt, genOpts);
   const env = { ...process.env, SAFE_PATHS: safePaths };
-  const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+  const effectiveCtl = launchOpts.ctlAddr || applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+  const effectiveMixed = launchOpts.mixedPort ?? applyPortOffset(genOpts.portMixed, genOpts.portOffset);
+  const effectiveOffice = launchOpts.officePort ?? applyPortOffset(genOpts.portOffice, genOpts.portOffset);
+  const effectiveSecret = launchOpts.secret ?? genOpts.secret;
   const gsudoPath = resolveGsudoPath();
-  const rulesCfg = loadRulesFile(genOpts.rulesFile || rt.rulesFile);
-  const needsElevation = !rt.sandbox && !genOpts.forceDisableTun && process.platform === 'win32' && rulesCfg.tun?.enable && !isWinAdmin();
+  const rulesFile = genOpts.rulesFile || rt.rulesFile;
+  let rulesCfg = null;
+  try { rulesCfg = loadRulesFile(rulesFile); } catch {}
+  const expectTun = launchOpts.expectTun !== undefined
+    ? Boolean(launchOpts.expectTun)
+    : Boolean(rulesCfg && rulesCfg.takeover_mode === 'tun' && !genOpts.forceDisableTun && !rt.sandbox);
+  const needsElevation = !rt.sandbox && !genOpts.forceDisableTun && process.platform === 'win32' && Boolean(expectTun || rulesCfg?.tun?.enable) && !isWinAdmin();
 
   fs.mkdirSync(rt.logDir, { recursive: true });
   let childPid = null;
   if (needsElevation) {
     fs.mkdirSync(rt.tmpDir, { recursive: true });
     const specPath = path.join(rt.tmpDir, `elevated-launch-${process.pid}.json`);
-    fs.writeFileSync(specPath, JSON.stringify({ binPath, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths }), 'utf8');
+    atomicWriteFileSync(specPath, JSON.stringify({ binPath, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths }));
     const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
     const psCmd = buildElevatedLaunchPsCmd(process.execPath, ctlScript, specPath);
     const er = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
@@ -321,90 +775,189 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
     childPid = c.pid;
   }
 
-  fs.writeFileSync(rt.pidFile, `${childPid}\n`, 'utf8');
-  fs.writeFileSync(rt.metaFile, `${JSON.stringify({ pid: childPid, controller: effectiveCtl, secret: genOpts.secret, mixedPort: applyPortOffset(genOpts.portMixed, genOpts.portOffset), officePort: applyPortOffset(genOpts.portOffice, genOpts.portOffset), configPath, logPath: rt.logFile, sandbox: rt.sandbox, startedAt: new Date().toISOString() }, null, 2)}\n`, 'utf8');
-  const verInfo = await waitForReady(effectiveCtl, genOpts.secret, 15000);
+  atomicWriteFileSync(rt.pidFile, `${childPid}\n`);
+  atomicWriteFileSync(rt.metaFile, `${JSON.stringify({
+    pid: childPid, controller: effectiveCtl, secret: effectiveSecret,
+    mixedPort: effectiveMixed, officePort: effectiveOffice,
+    configPath, logPath: rt.logFile, sandbox: rt.sandbox, startedAt: new Date().toISOString(),
+  }, null, 2)}\n`);
+
+  const hasUiIndex = Boolean(genOpts.uiDir && fs.existsSync(path.join(genOpts.uiDir, 'index.html')));
+  const verInfo = await waitForReady(effectiveCtl, effectiveSecret, 15000, {
+    checkUi: hasUiIndex,
+    probeApiFn: launchOpts.probeApiFn || probeApi,
+  });
+  await verifyKernelPostApply({
+    ctlAddr: effectiveCtl,
+    secret: effectiveSecret,
+    mixedPort: effectiveMixed,
+    officePort: effectiveOffice,
+    expectTun,
+    rt,
+    timeoutMs: 5000,
+    probeApiFn: launchOpts.probeApiFn || probeApi,
+    probeTcpPortFn: launchOpts.probeTcpPortFn || probeTcpPort,
+  });
+
+  if (!launchOpts.skipSaveLkg) {
+    saveLastKnownGood(rt, {
+      configFile: configPath,
+      rulesFile,
+      reason: launchOpts.lkgReason || 'kernel-start',
+      takeoverMode: rulesCfg?.takeover_mode || null,
+    });
+  }
+
   if (!rt.sandbox) cleanupOrphanWinHiNetProcesses([childPid], gsudoPath);
-  const sysproxy = syncSystemProxyForMode(rulesCfg, genOpts, rt);
+  const sysproxy = rulesCfg ? syncSystemProxyForMode(rulesCfg, genOpts, rt) : { skipped: true, reason: 'no-rules' };
 
   let hubHandle = null;
   if (!noHub) {
     if (foreground) {
       const { startHubServer } = await import('../hub-server.mjs');
-      hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: genOpts.secret });
+      hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: effectiveSecret });
     } else {
-      const hubScript = path.join(REPO_ROOT, 'hinet', 'hub-server.mjs');
-      const hubArgs = [
-        hubScript, '--port', String(hubPort), '--ctl', effectiveCtl,
-        ...(rt.sandbox ? ['--sandbox'] : []),
-        ...(genOpts.rulesFile ? ['--rules', genOpts.rulesFile] : []),
-        ...(genOpts.portOffset ? ['--port-offset', String(genOpts.portOffset)] : []),
-        ...(genOpts.forceDisableTun ? ['--force-disable-tun'] : []),
-        ...(genOpts.secret ? ['--secret', genOpts.secret] : []),
-      ];
-      const hc = spawn(process.execPath, hubArgs, { detached: true, stdio: 'ignore', windowsHide: true });
-      hc.unref();
-      fs.writeFileSync(rt.hubPidFile, `${hc.pid}\n`, 'utf8');
-      const dl = Date.now() + 8000;
-      let hubReady = false;
-      while (Date.now() < dl && !hubReady) {
-        try { hubReady = (await fetch(`http://127.0.0.1:${hubPort}/api/overview`, { signal: AbortSignal.timeout(1000) })).ok; } catch {}
-        if (!hubReady) await sleep(200);
-      }
-      if (!hubReady) throw new Error(`等待 Hub 控制台就绪超时 (127.0.0.1:${hubPort})`);
+      await spawnHubDetached(rt, genOpts, effectiveCtl, hubPort);
     }
     try { ensureDesktopTrayRunning(rt, hubPort); } catch {}
   }
   return { childPid, verInfo, sysproxy, hubHandle };
 }
 
-export async function cmdStart(foreground, noHub, explicitBin, passThrough, rt = getRuntimePaths(), hubPort = DEFAULT_HUB_PORT) {
-  const genOpts = parseGenArgs(passThrough);
+function extractForceFlag(passThrough = []) {
+  let hasForce = false;
+  const cleaned = [];
+  for (const arg of passThrough || []) {
+    if (arg === '--force') hasForce = true;
+    else cleaned.push(arg);
+  }
+  return { hasForce, cleaned };
+}
+
+export async function cmdStart(foreground, noHub, explicitBin, passThrough = [], rt = getRuntimePaths(), hubPort = DEFAULT_HUB_PORT, options = {}) {
+  const { hasForce, cleaned } = extractForceFlag(passThrough);
+  const force = Boolean(options.force || hasForce);
+  const genOpts = parseGenArgs(cleaned);
   const targetConfig = genOpts.out || rt.configFile;
   const binPath = resolveBinaryPath(explicitBin);
   const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+  const effectiveMixed = applyPortOffset(genOpts.portMixed, genOpts.portOffset);
+  const effectiveOffice = applyPortOffset(genOpts.portOffice, genOpts.portOffset);
   const ctlPort = Number(String(effectiveCtl).split(':')[1]) || 19090;
+  const platform = options.platform || process.platform;
+  const probeApiFn = options.probeApiFn || probeApi;
+  const probeTcpPortFn = options.probeTcpPortFn || probeTcpPort;
+  const findWinHiNetPidFn = options.findWinHiNetPidFn || findWinHiNetPid;
+  const sleepFn = options.sleepFn || sleep;
+  const probeRetries = options.probeRetries ?? 3;
+  const probeIntervalMs = options.probeIntervalMs ?? 1000;
 
-  let apiOk = false;
-  try { apiOk = (await probeApi(effectiveCtl, genOpts.secret, '/version')).ok; } catch {}
-  const winPid = process.platform === 'win32' ? findWinHiNetPid(ctlPort) : null;
-  const decision = decideKernelStartAction({ apiOk, winPid, pidFileState: readSinglePidFile(rt.pidFile), platform: process.platform });
+  const [ctrlProbe, mixedListening, officeListening] = await Promise.all([
+    probeKernelControlWithRetry({ ctlAddr: effectiveCtl, secret: genOpts.secret, retries: probeRetries, intervalMs: probeIntervalMs, probeApiFn, sleepFn }),
+    Promise.resolve().then(() => probeTcpPortFn(effectiveMixed)).catch(() => false),
+    Promise.resolve().then(() => probeTcpPortFn(effectiveOffice)).catch(() => false),
+  ]);
+  const apiOk = ctrlProbe.ok;
+  const proxyPortsListening = Boolean(mixedListening || officeListening);
+  const winPid = platform === 'win32' ? findWinHiNetPidFn(ctlPort) : null;
+  const pidFileState = readSinglePidFile(rt.pidFile);
+  const decision = decideKernelStartAction({ apiOk, winPid, pidFileState, platform, proxyPortsListening, force });
+
+  if (decision.mode === 'abort_busy') {
+    const err = new Error(
+      `HiNetManager 控制接口 ${effectiveCtl} 连续 ${ctrlProbe.attempts} 次探测不可达（${ctrlProbe.lastError || 'unreachable'}），`
+      + `但代理端口仍在监听（mixed:${effectiveMixed}=${mixedListening}, office:${effectiveOffice}=${officeListening}）。`
+      + '为防止误杀正常转发中的核心导致断网，已中止启动；请人工排查后重试，或显式传入 --force 强制清理重启。'
+    );
+    err.code = 'KERNEL_API_UNREACHABLE_PORTS_BUSY';
+    err.pid = decision.realPid;
+    err.controller = effectiveCtl;
+    err.ports = { mixedPort: effectiveMixed, mixedListening, officePort: effectiveOffice, officeListening };
+    throw err;
+  }
 
   if (decision.mode === 'adopt') {
     const realPid = decision.realPid;
     fs.mkdirSync(rt.tmpDir, { recursive: true });
-    fs.writeFileSync(rt.pidFile, `${realPid}\n`, 'utf8');
-    const reloadRes = await safeApplyAndReload(genOpts, explicitBin, 'adopt-reload', { rt, sandbox: !rt.sandbox ? true : false });
-    if (!rt.sandbox) cleanupOrphanWinHiNetProcesses([realPid], resolveGsudoPath());
+    if (realPid) atomicWriteFileSync(rt.pidFile, `${realPid}\n`);
+    if (!rt.sandbox && realPid) cleanupOrphanWinHiNetProcesses([realPid], resolveGsudoPath());
+
     let hubHandle = null;
-    if (foreground && !noHub) {
-      const { startHubServer } = await import('../hub-server.mjs');
-      hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: genOpts.secret });
+    let hubStarted = false;
+    if (!noHub) {
+      const hubAlive = await isHubReachable(hubPort);
+      if (!hubAlive) {
+        if (foreground) {
+          const { startHubServer } = await import('../hub-server.mjs');
+          hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: genOpts.secret });
+        } else {
+          await spawnHubDetached(rt, genOpts, effectiveCtl, hubPort);
+        }
+        hubStarted = true;
+      }
       try { ensureDesktopTrayRunning(rt, hubPort); } catch {}
     }
-    const result = { ok: true, action: 'start', adopted: true, pid: realPid, hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`, reloaded: reloadRes.reloaded, sysproxy: reloadRes.sysproxy, summary: reloadRes.summary };
+
+    const result = {
+      ok: true,
+      action: 'start',
+      adopted: true,
+      reloaded: false,
+      pid: realPid,
+      controller: effectiveCtl,
+      webuiUrl: `http://${effectiveCtl}/ui/`,
+      hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`,
+      hubStarted,
+    };
     if (foreground) {
       console.log(JSON.stringify(result));
       const shutdown = async () => { if (hubHandle) await hubHandle.close().catch(() => {}); process.exit(0); };
       process.on('SIGINT', shutdown);
       process.on('SIGTERM', shutdown);
-      while (isPidAlive(realPid)) await sleep(500);
+      while (realPid && isPidAlive(realPid)) await sleep(500);
       process.exit(0);
     }
     return result;
   }
 
-  if (decision.mode === 'cleanup_stale') {
-    killWinProcessTree(decision.stalePid, resolveGsudoPath());
-    await sleep(400);
-  }
-  const { summary } = await generateConfig({ ...genOpts, out: targetConfig });
-  runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
-  const { childPid, verInfo, sysproxy, hubHandle } = await launchKernel(rt, binPath, targetConfig, genOpts, hubPort, foreground, noHub);
-  const result = { ok: true, action: 'start', pid: childPid, controller: effectiveCtl, webuiUrl: `http://${effectiveCtl}/ui/`, hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`, version: verInfo, sysproxy, summary };
+  const launchResult = await withConfigLock(rt, async () => {
+    if (decision.mode === 'cleanup_stale' && decision.stalePid) {
+      if (options.killPidFn) await options.killPidFn(decision.stalePid);
+      else await stopPidGracefully(decision.stalePid, { platform });
+      await sleepFn(200);
+    }
+    ensureSandboxGeoAssets(rt);
+    const { summary } = await generateConfig({ ...genOpts, out: targetConfig });
+    runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
+    const launched = await launchKernel(rt, binPath, targetConfig, genOpts, hubPort, foreground, noHub, {
+      lkgReason: 'kernel-start',
+      probeApiFn,
+      probeTcpPortFn,
+    });
+    return { summary, ...launched };
+  }, { reason: 'start' });
+
+  const { childPid, verInfo, sysproxy, hubHandle, summary } = launchResult;
+  const result = {
+    ok: true,
+    action: 'start',
+    adopted: false,
+    reloaded: false,
+    pid: childPid,
+    controller: effectiveCtl,
+    webuiUrl: `http://${effectiveCtl}/ui/`,
+    hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`,
+    version: verInfo,
+    sysproxy,
+    summary,
+  };
   if (foreground) {
     console.log(JSON.stringify(result));
-    const shutdown = async () => { if (hubHandle) await hubHandle.close().catch(() => {}); if (process.platform === 'win32') killWinProcessTree(childPid, resolveGsudoPath()); else try { process.kill(childPid, 'SIGTERM'); } catch {} process.exit(0); };
+    const shutdown = async () => {
+      if (hubHandle) await hubHandle.close().catch(() => {});
+      await stopPidGracefully(childPid, { platform });
+      process.exit(0);
+    };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
     while (isPidAlive(childPid)) await sleep(500);
@@ -413,13 +966,258 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough, rt =
   return result;
 }
 
+export async function cmdHubRestart(passThroughOrOpts = [], rtArg = null, hubPortArg = null, options = {}) {
+  let passThrough = [];
+  let rt = rtArg;
+  let hubPort = hubPortArg;
+  let opts = options;
+  if (passThroughOrOpts && !Array.isArray(passThroughOrOpts) && typeof passThroughOrOpts === 'object') {
+    passThrough = passThroughOrOpts.passThrough || [];
+    rt = passThroughOrOpts.rt || null;
+    hubPort = passThroughOrOpts.hubPort ?? null;
+    opts = passThroughOrOpts;
+  } else {
+    passThrough = Array.isArray(passThroughOrOpts) ? passThroughOrOpts : [];
+    rt = rtArg || null;
+    hubPort = hubPortArg ?? null;
+  }
+
+  let sandboxFlag = Boolean(opts.sandbox);
+  const cleanedArgs = [];
+  let hasExplicitRules = false;
+  let hasExplicitProviders = false;
+  let hasExplicitOffset = false;
+  for (let i = 0; i < passThrough.length; i += 1) {
+    const a = passThrough[i];
+    if (a === '--sandbox') { sandboxFlag = true; continue; }
+    if (a === '--rules') hasExplicitRules = true;
+    else if (a === '--providers-dir') hasExplicitProviders = true;
+    else if (a === '--port-offset') hasExplicitOffset = true;
+    cleanedArgs.push(a);
+  }
+
+  if (!rt) {
+    rt = sandboxFlag
+      ? getRuntimePaths(path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox'))
+      : getRuntimePaths();
+  } else if (sandboxFlag && !rt.sandbox) {
+    rt = getRuntimePaths(path.join(getDefaultPaths().devTmp, 'HiNetManager', 'dev-sandbox'));
+  }
+
+  const genOpts = parseGenArgs(cleanedArgs);
+  if (rt.sandbox || sandboxFlag) {
+    if (!hasExplicitOffset && !genOpts.portOffset) genOpts.portOffset = 10000;
+    if (!hasExplicitRules) genOpts.rulesFile = rt.rulesFile;
+    if (!hasExplicitProviders) genOpts.providersDir = rt.providersDir;
+    genOpts.forceDisableTun = true;
+  }
+
+  const effectivePort = Number(hubPort) || (DEFAULT_HUB_PORT + (Number(genOpts.portOffset) || 0));
+  const effectiveCtl = opts.ctlAddr || applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+  const platform = opts.platform || process.platform;
+
+  const oldHub = readSinglePidFile(rt.hubPidFile);
+  let oldPid = oldHub?.alive ? oldHub.pid : null;
+  if (oldPid && oldPid !== process.pid) {
+    await stopPidGracefully(oldPid, { platform });
+  }
+  if (fs.existsSync(rt.hubPidFile)) fs.rmSync(rt.hubPidFile, { force: true });
+
+  if (platform === 'win32') {
+    const foundPid = findWinHubPid(effectivePort);
+    if (foundPid && foundPid !== process.pid) {
+      oldPid = oldPid || foundPid;
+      await stopPidGracefully(foundPid, { platform });
+    }
+  }
+
+  const waitFreeDeadline = Date.now() + 3000;
+  while (Date.now() < waitFreeDeadline) {
+    const busy = await probeTcpPort(effectivePort);
+    if (!busy) break;
+    await sleep(150);
+  }
+
+  const { pid } = await spawnHubDetached(rt, genOpts, effectiveCtl, effectivePort);
+  return {
+    ok: true,
+    action: 'hub-restart',
+    sandbox: Boolean(rt.sandbox),
+    oldPid,
+    pid,
+    hubPort: effectivePort,
+    hubUrl: `http://127.0.0.1:${effectivePort}/`,
+    controller: effectiveCtl,
+    kernelTouched: false,
+  };
+}
+
+function parseOfflineConfigMeta(configPath, fallbackGenOpts) {
+  const parsed = YAML.parse(fs.readFileSync(configPath, 'utf8')) || {};
+  const ctlAddr = parsed['external-controller'] || applyPortOffset(fallbackGenOpts.portCtl, fallbackGenOpts.portOffset);
+  const mixedPort = Number(parsed['mixed-port']) || applyPortOffset(fallbackGenOpts.portMixed, fallbackGenOpts.portOffset);
+  const officePort = Number(parsed.listeners?.[0]?.port) || applyPortOffset(fallbackGenOpts.portOffice, fallbackGenOpts.portOffset);
+  const secret = parsed.secret !== undefined ? String(parsed.secret) : fallbackGenOpts.secret;
+  const tunEnable = Boolean(parsed.tun?.enable);
+  return { ctlAddr, mixedPort, officePort, secret, tunEnable };
+}
+
+export async function cmdRollback({
+  rt = getRuntimePaths(),
+  snapshotId = null,
+  offline = false,
+  explicitBin = null,
+  passThrough = [],
+  genOpts: providedGenOpts = null,
+  hubPort = DEFAULT_HUB_PORT,
+  noHub = true,
+  sandbox = undefined,
+  probeApiFn = probeApi,
+  probeTcpPortFn = probeTcpPort,
+} = {}) {
+  return withConfigLock(rt, async () => {
+    const genOpts = providedGenOpts || parseGenArgs(passThrough);
+    const rulesFile = genOpts.rulesFile || rt.rulesFile;
+    const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
+
+    let kernelApiReachable = false;
+    if (!offline) {
+      try { kernelApiReachable = Boolean((await probeApiFn(effectiveCtl, genOpts.secret, '/version', 'GET', null, 2000))?.ok); } catch {}
+    }
+
+    // 分支 a：核心活着且控制接口可达且未指定 --offline -> 在线恢复规则并热加载
+    if (!offline && kernelApiReachable) {
+      const readableRules = resolveRulesFile(rulesFile);
+      const prevRaw = readableRules && fs.existsSync(readableRules) ? fs.readFileSync(readableRules, 'utf8') : '';
+      const snaps = listSnapshots(rt);
+      if (snapshotId || snaps.length > 0) {
+        const restored = restoreSnapshotFiles(rt, snapshotId, rulesFile);
+        const rel = await safeApplyAndReload(
+          { ...genOpts, rulesFile },
+          explicitBin,
+          `rollback:${restored.restoredId}`,
+          {
+            rt,
+            sandbox: sandbox !== undefined ? sandbox : !rt.sandbox,
+            previousRulesContent: prevRaw,
+            probeApiFn,
+            probeTcpPortFn,
+          },
+        );
+        return { ok: true, action: 'rollback', mode: 'online', ...restored, ...rel };
+      }
+
+      const lkgCfg = rt.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'runtime-config.yaml') : null;
+      const lkgRules = rt.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'hinet-rules.yaml') : null;
+      if (!lkgCfg || !fs.existsSync(lkgCfg)) {
+        throw new Error('没有可用的历史快照或 last-known-good 配置');
+      }
+      if (lkgRules && fs.existsSync(lkgRules)) atomicWriteFileSync(rulesFile, fs.readFileSync(lkgRules));
+      atomicWriteFileSync(rt.configFile, fs.readFileSync(lkgCfg));
+      const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
+      const res = await probeApiFn(cfgMeta.ctlAddr, cfgMeta.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+      if (!res?.ok) throw new Error(`在线回滚 last-known-good 失败: HTTP ${res?.status ?? 'unknown'}`);
+      await verifyKernelPostApply({
+        ctlAddr: cfgMeta.ctlAddr,
+        secret: cfgMeta.secret,
+        mixedPort: cfgMeta.mixedPort,
+        officePort: cfgMeta.officePort,
+        expectTun: cfgMeta.tunEnable && !rt.sandbox,
+        rt,
+        timeoutMs: 5000,
+        probeApiFn,
+        probeTcpPortFn,
+      });
+      return { ok: true, action: 'rollback', mode: 'online', source: 'last-known-good', reloaded: true, verified: true };
+    }
+
+    // 分支 b：核心已死或接口不可达或指定 --offline -> 离线拉起（绝不调用 generateConfig）
+    let srcConfig = null;
+    let srcRules = null;
+    let srcShare = null;
+    let source = 'last-known-good';
+
+    if (snapshotId) {
+      const snapDir = path.join(rt.snapshotsDir, snapshotId);
+      srcConfig = path.join(snapDir, 'runtime-config.yaml');
+      srcRules = path.join(snapDir, 'hinet-rules.yaml');
+      srcShare = path.join(snapDir, 'share-links.txt');
+      source = `snapshot:${snapshotId}`;
+    } else {
+      srcConfig = path.join(rt.lastKnownGoodDir, 'runtime-config.yaml');
+      srcRules = path.join(rt.lastKnownGoodDir, 'hinet-rules.yaml');
+      source = 'last-known-good';
+    }
+
+    if (!srcConfig || !fs.existsSync(srcConfig)) {
+      const err = new Error(`离线回滚失败：未找到可用配置 ${srcConfig}`);
+      err.code = 'OFFLINE_ROLLBACK_CONFIG_MISSING';
+      throw err;
+    }
+
+    const binPath = resolveBinaryPath(explicitBin);
+    ensureSandboxGeoAssets(rt);
+    atomicWriteFileSync(rt.configFile, fs.readFileSync(srcConfig));
+    if (srcRules && fs.existsSync(srcRules)) {
+      atomicWriteFileSync(rulesFile, fs.readFileSync(srcRules));
+    }
+    if (snapshotId && rt.providersDir) {
+      const dstShare = path.join(rt.providersDir, 'share-links.txt');
+      if (srcShare && fs.existsSync(srcShare)) atomicWriteFileSync(dstShare, fs.readFileSync(srcShare));
+      else if (fs.existsSync(dstShare)) fs.rmSync(dstShare, { force: true });
+    }
+
+    const pidState = readSinglePidFile(rt.pidFile);
+    if (pidState?.alive) {
+      await stopPidGracefully(pidState.pid);
+      await sleep(200);
+    }
+
+    runOfflineConfigTest(binPath, rt.workDir, rt.configFile, rt, genOpts);
+    const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
+    const { childPid, verInfo, sysproxy } = await launchKernel(
+      rt,
+      binPath,
+      rt.configFile,
+      { ...genOpts, rulesFile },
+      hubPort,
+      false,
+      noHub,
+      {
+        ctlAddr: cfgMeta.ctlAddr,
+        mixedPort: cfgMeta.mixedPort,
+        officePort: cfgMeta.officePort,
+        secret: cfgMeta.secret,
+        expectTun: cfgMeta.tunEnable && !rt.sandbox,
+        skipSaveLkg: true,
+        probeApiFn,
+        probeTcpPortFn,
+      },
+    );
+
+    return {
+      ok: true,
+      action: 'rollback',
+      mode: 'offline',
+      source,
+      restoredId: snapshotId || null,
+      pid: childPid,
+      controller: cfgMeta.ctlAddr,
+      mixedPort: cfgMeta.mixedPort,
+      officePort: cfgMeta.officePort,
+      configPath: rt.configFile,
+      version: verInfo,
+      sysproxy,
+    };
+  }, { reason: offline ? 'rollback-offline' : 'rollback' });
+}
+
 export async function cmdStop(rt = getRuntimePaths(), passThrough = [], hubPort = DEFAULT_HUB_PORT) {
   const genOpts = parseGenArgs(passThrough);
   const pidState = readSinglePidFile(rt.pidFile);
   let stopped = false;
   if (pidState?.alive) {
-    if (process.platform === 'win32') stopped = killWinProcessTree(pidState.pid, resolveGsudoPath());
-    else { try { process.kill(pidState.pid, 'SIGTERM'); stopped = true; } catch {} }
+    stopped = await stopPidGracefully(pidState.pid);
   }
   if (fs.existsSync(rt.pidFile)) fs.rmSync(rt.pidFile, { force: true });
   if (!rt.sandbox) {
@@ -430,8 +1228,7 @@ export async function cmdStop(rt = getRuntimePaths(), passThrough = [], hubPort 
   let hubStopped = false;
   const hubPidState = readSinglePidFile(rt.hubPidFile);
   if (hubPidState?.alive && hubPidState.pid !== process.pid) {
-    if (process.platform === 'win32') hubStopped = killWinProcessTree(hubPidState.pid, resolveGsudoPath());
-    else { try { process.kill(hubPidState.pid, 'SIGTERM'); hubStopped = true; } catch {} }
+    hubStopped = await stopPidGracefully(hubPidState.pid);
   }
   if (fs.existsSync(rt.hubPidFile)) fs.rmSync(rt.hubPidFile, { force: true });
 
@@ -452,7 +1249,7 @@ export async function cmdStop(rt = getRuntimePaths(), passThrough = [], hubPort 
 
 export async function cmdStatus(passThrough = [], overrideCtl = null, rt = getRuntimePaths(), hubPort = DEFAULT_HUB_PORT) {
   const genOpts = parseGenArgs(passThrough);
-  const ctlAddr = overrideCtl || genOpts.portCtl;
+  const ctlAddr = overrideCtl || applyPortOffset(genOpts.portCtl, genOpts.portOffset);
   const pidState = readSinglePidFile(rt.pidFile);
   let apiReachable = false, webuiReachable = false, version = null;
   try {
@@ -463,7 +1260,7 @@ export async function cmdStatus(passThrough = [], overrideCtl = null, rt = getRu
   return {
     ok: true, action: 'status', running: Boolean(pidState?.alive || apiReachable), pid: pidState?.alive ? pidState.pid : null,
     apiReachable, webuiReachable, version, controller: ctlAddr, webuiUrl: `http://${ctlAddr}/ui/`, hubUrl: `http://127.0.0.1:${hubPort}/`,
-    mixedPort: genOpts.portMixed, officePort: genOpts.portOffice, configPath: rt.configFile, logPath: rt.logFile,
+    mixedPort: applyPortOffset(genOpts.portMixed, genOpts.portOffset), officePort: applyPortOffset(genOpts.portOffice, genOpts.portOffset), configPath: rt.configFile, logPath: rt.logFile,
   };
 }
 
@@ -516,31 +1313,32 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   };
 }
 
-export async function cmdUpdateRules(explicitBin = null, passThrough = []) {
-  const rt = getRuntimePaths();
-  const targets = [
-    ['gfw.mrs', path.join(rt.rulesDir, 'gfw.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs'],
-    ['cn-domain.mrs', rt.cnDomainFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs'],
-    ['cn-ip.mrs', rt.cnIpFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs'],
-    ['private-domain.mrs', path.join(rt.rulesDir, 'private-domain.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs'],
-    ['geoip.metadb', path.join(rt.workDir, 'geoip.metadb'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb'],
-    ['geoip.dat', path.join(rt.workDir, 'geoip.dat'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'],
-  ];
-  const results = await Promise.all(targets.map(async ([name, dest, url]) => {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    const tmp = `${dest}.tmp-${process.pid}`;
-    const r = await execFileAsync('curl', ['-fsSL', '-4', '--max-time', '25', url, '-o', tmp], { timeout: 30000 });
-    if (r.ok && fs.existsSync(tmp) && fs.statSync(tmp).size > 0) {
-      fs.renameSync(tmp, dest);
-      return { name, ok: true, path: dest, size: fs.statSync(dest).size };
-    }
-    if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
-    return { name, ok: false, path: dest, error: r.stderr || `exit=${r.code}` };
-  }));
-  const allOk = results.every((r) => r.ok);
-  const st = await cmdStatus(passThrough);
-  const reloadRes = (st.running && allOk) ? await safeApplyAndReload(parseGenArgs(passThrough), explicitBin, 'update-rules') : null;
-  return { ok: allOk, action: 'update-rules', results, reloaded: Boolean(reloadRes?.reloaded), pid: reloadRes?.pid ?? st.pid };
+export async function cmdUpdateRules(explicitBin = null, passThrough = [], rt = getRuntimePaths()) {
+  return withConfigLock(rt, async () => {
+    const targets = [
+      ['gfw.mrs', path.join(rt.rulesDir, 'gfw.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs'],
+      ['cn-domain.mrs', rt.cnDomainFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs'],
+      ['cn-ip.mrs', rt.cnIpFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs'],
+      ['private-domain.mrs', path.join(rt.rulesDir, 'private-domain.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs'],
+      ['geoip.metadb', path.join(rt.workDir, 'geoip.metadb'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb'],
+      ['geoip.dat', path.join(rt.workDir, 'geoip.dat'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'],
+    ];
+    const results = await Promise.all(targets.map(async ([name, dest, url]) => {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`;
+      const r = await execFileAsync('curl', ['-fsSL', '-4', '--max-time', '25', url, '-o', tmp], { timeout: 30000 });
+      if (r.ok && fs.existsSync(tmp) && fs.statSync(tmp).size > 0) {
+        fs.renameSync(tmp, dest);
+        return { name, ok: true, path: dest, size: fs.statSync(dest).size };
+      }
+      if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+      return { name, ok: false, path: dest, error: r.stderr || `exit=${r.code}` };
+    }));
+    const allOk = results.every((r) => r.ok);
+    const st = await cmdStatus(passThrough, null, rt);
+    const reloadRes = (st.running && allOk) ? await safeApplyAndReload(parseGenArgs(passThrough), explicitBin, 'update-rules', { rt }) : null;
+    return { ok: allOk, action: 'update-rules', results, reloaded: Boolean(reloadRes?.reloaded), pid: reloadRes?.pid ?? st.pid };
+  }, { reason: 'update-rules' });
 }
 
 export async function cmdDevSandbox(action = 'status', explicitBin = null, passThrough = []) {
@@ -557,7 +1355,7 @@ export async function cmdDevSandbox(action = 'status', explicitBin = null, passT
   }
   if (action === 'stop') {
     const hubPid = readSinglePidFile(rt.hubPidFile);
-    if (hubPid?.alive) killWinProcessTree(hubPid.pid, resolveGsudoPath());
+    if (hubPid?.alive) await stopPidGracefully(hubPid.pid);
     if (fs.existsSync(rt.hubPidFile)) fs.rmSync(rt.hubPidFile, { force: true });
     const core = await cmdStop(rt, passThrough);
     return { ok: true, action: 'dev-sandbox:stop', sandboxDir, core };
@@ -565,12 +1363,9 @@ export async function cmdDevSandbox(action = 'status', explicitBin = null, passT
   const defaults = getDefaultPaths();
   fs.mkdirSync(rt.sandboxDir, { recursive: true });
   fs.mkdirSync(rt.providersDir, { recursive: true });
-  fs.copyFileSync(defaults.rulesFile, rt.rulesFile);
-  for (const g of ['geoip.metadb', 'geoip.dat']) {
-    const src = path.join(defaults.appCache, g);
-    const dst = path.join(rt.workDir, g);
-    if (fs.existsSync(src) && !fs.existsSync(dst)) fs.copyFileSync(src, dst);
-  }
+  const srcRules = resolveRulesFile(defaults.rulesFile, defaults);
+  atomicWriteFileSync(rt.rulesFile, fs.readFileSync(srcRules));
+  ensureSandboxGeoAssets(rt);
   return cmdStart(false, false, explicitBin, [...passThrough, '--rules', rt.rulesFile, '--providers-dir', rt.providersDir, '--port-offset', String(OFFSET), '--force-disable-tun'], rt, hubPort);
 }
 
@@ -595,7 +1390,7 @@ export async function cmdDesktop(passThrough = []) {
   if (stop) {
     const st = readSinglePidFile(pidFile);
     let stopped = false;
-    if (st?.alive) { if (process.platform === 'win32') stopped = killWinProcessTree(st.pid, resolveGsudoPath()); else try { process.kill(st.pid, 'SIGTERM'); stopped = true; } catch {} }
+    if (st?.alive) stopped = await stopPidGracefully(st.pid);
     if (fs.existsSync(pidFile)) fs.rmSync(pidFile, { force: true });
     return { ok: true, action: 'desktop:stop', sandbox, stopped, pid: st?.pid ?? null };
   }
@@ -604,8 +1399,14 @@ export async function cmdDesktop(passThrough = []) {
   const existing = readSinglePidFile(pidFile);
   const c = spawn(desktopExe, ['--hub-url', effectiveHubUrl, ...(minimized ? ['--minimized'] : [])], getDesktopSpawnOptions(minimized));
   c.unref();
-  if (!existing?.alive) fs.writeFileSync(pidFile, `${c.pid}\n`, 'utf8');
+  if (!existing?.alive) atomicWriteFileSync(pidFile, `${c.pid}\n`);
   return { ok: true, action: 'desktop:start', sandbox, pid: c.pid, hubUrl: effectiveHubUrl, minimized, desktopExe };
 }
 
-export { filterOrphanPids, countExtraNonSandboxHinetProcs, listWinHiNetProcesses, cleanupOrphanWinHiNetProcesses };
+export {
+  atomicWriteFileSync,
+  filterOrphanPids,
+  countExtraNonSandboxHinetProcs,
+  listWinHiNetProcesses,
+  cleanupOrphanWinHiNetProcesses,
+};

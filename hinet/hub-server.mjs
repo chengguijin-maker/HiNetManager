@@ -4,10 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { HINET_SCHEMA } from './schema.mjs';
-import { applyPortOffset, loadNetworkFacts, loadRulesFile, parseGenArgs, simulateTraffic } from './core/config.mjs';
+import { applyPortOffset, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
 import {
-  cmdDoctor, getRuntimePaths, listSnapshots, readSinglePidFile,
-  resolveBinaryPath, restoreSnapshotFiles, runDryRun, safeApplyAndReload,
+  atomicWriteFileSync, cmdDoctor, cmdRollback, getRuntimePaths, listSnapshots, readSinglePidFile,
+  resolveBinaryPath, runDryRun, safeApplyAndReload, withConfigLock,
 } from './core/lifecycle.mjs';
 import { evaluateOfflineCases, loadRoutingCases, probeSingleTarget, runLiveProbes } from './verify-routing-cases.mjs';
 
@@ -187,19 +187,28 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
   const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
   const offset = Number(genOpts.portOffset) || 0;
   const doctorCache = createDoctorCache(() => cmdDoctor(null, [], rt, { portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
-  const runApply = async (patch, reason) => {
-    const prevRawText = fs.existsSync(rulesFile) ? fs.readFileSync(rulesFile, 'utf8') : '';
+  const runApply = async (patch, reason) => withConfigLock(rt, async () => {
+    const existedBefore = fs.existsSync(rulesFile);
+    const readablePath = resolveRulesFile(rulesFile);
+    const prevRawText = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
     const merged = mergeEditableRules(YAML.parse(prevRawText || '{}') || {}, patch);
-    fs.writeFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }), 'utf8');
+    atomicWriteFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }));
     try {
-      const res = await safeApplyAndReload({ ...genOpts, rulesFile }, null, reason, { rt, sandbox: !rt.sandbox, previousRulesContent: prevRawText });
+      const res = await safeApplyAndReload({ ...genOpts, rulesFile }, null, reason, {
+        rt,
+        sandbox: !rt.sandbox,
+        previousRulesContent: prevRawText,
+      });
       doctorCache.invalidate();
       return res;
     } catch (err) {
-      fs.writeFileSync(rulesFile, prevRawText, 'utf8');
+      if (err?.autoRolledBack === undefined) {
+        if (existedBefore) atomicWriteFileSync(rulesFile, prevRawText);
+        else if (fs.existsSync(rulesFile)) fs.rmSync(rulesFile, { force: true });
+      }
       throw err;
     }
-  };
+  }, { reason: `hub:${reason}` });
 
   const routes = {
     'GET /api/schema': async (_req, res) => sendJson(res, 200, { ok: true, schema: HINET_SCHEMA }),
@@ -235,10 +244,11 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     'POST /api/config/dry-run': async (req, res) => {
       const body = await readBody(req);
       const patch = body.config && typeof body.config === 'object' ? body.config : body;
-      const tmpRules = path.join(rt.tmpDir, `dryrun-rules-${process.pid}.yaml`);
+      const tmpRules = path.join(rt.tmpDir, `dryrun-rules-${process.pid}-${Date.now()}.yaml`);
       fs.mkdirSync(rt.tmpDir, { recursive: true });
-      const prev = fs.existsSync(rulesFile) ? YAML.parse(fs.readFileSync(rulesFile, 'utf8')) || {} : {};
-      fs.writeFileSync(tmpRules, YAML.stringify(mergeEditableRules(prev, patch), { lineWidth: 0 }), 'utf8');
+      const readablePath = resolveRulesFile(rulesFile);
+      const prev = readablePath && fs.existsSync(readablePath) ? YAML.parse(fs.readFileSync(readablePath, 'utf8')) || {} : {};
+      atomicWriteFileSync(tmpRules, YAML.stringify(mergeEditableRules(prev, patch), { lineWidth: 0 }));
       try { return sendJson(res, 200, await runDryRun({ ...genOpts, rulesFile: tmpRules }, resolveBinaryPath(null), rt, { sandbox: !rt.sandbox })); }
       finally { if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true }); }
     },
@@ -286,16 +296,16 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     'GET /api/snapshots': async (_req, res) => sendJson(res, 200, { ok: true, snapshots: listSnapshots(rt) }),
     'POST /api/snapshots/rollback': async (req, res) => {
       const body = await readBody(req);
-      const prevRaw = fs.existsSync(rulesFile) ? fs.readFileSync(rulesFile, 'utf8') : '';
-      const r = restoreSnapshotFiles(rt, body.id || null, rulesFile);
-      try {
-        const rel = await safeApplyAndReload({ ...genOpts, rulesFile }, null, `rollback:${r.restoredId}`, { rt, sandbox: !rt.sandbox, previousRulesContent: prevRaw });
-        doctorCache.invalidate();
-        return sendJson(res, 200, { ok: true, ...r, ...rel });
-      } catch (err) {
-        fs.writeFileSync(rulesFile, prevRaw, 'utf8');
-        throw err;
-      }
+      const rel = await cmdRollback({
+        rt,
+        snapshotId: body.id || null,
+        offline: Boolean(body.offline),
+        explicitBin: null,
+        genOpts: { ...genOpts, rulesFile },
+        sandbox: !rt.sandbox,
+      });
+      doctorCache.invalidate();
+      return sendJson(res, 200, rel);
     },
     'POST /api/providers/refresh': async (req, res) => {
       const body = await readBody(req);
@@ -351,7 +361,15 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       }
       return sendJson(res, 404, { ok: false, error: `Not Found: ${key}` });
     } catch (err) {
-      return sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+      return sendJson(res, Number.isInteger(err?.statusCode) ? err.statusCode : 500, {
+        ok: false,
+        error: err?.message || String(err),
+        ...(err?.code ? { code: err.code } : {}),
+        ...(err?.autoRolledBack !== undefined ? { autoRolledBack: Boolean(err.autoRolledBack) } : {}),
+        ...(err?.rollbackSource ? { rollbackSource: err.rollbackSource } : {}),
+        ...(err?.rollbackError ? { rollbackError: err.rollbackError } : {}),
+        ...(Array.isArray(err?.steps) ? { steps: err.steps } : {}),
+      });
     }
   });
 
@@ -362,10 +380,11 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
 }
 
 export function parseHubCliArgs(argv = process.argv.slice(2)) {
-  const out = { sandbox: false, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
+  const out = { sandbox: false, sandboxDir: null, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--sandbox') out.sandbox = true;
+    else if (a === '--sandbox-dir' && i + 1 < argv.length) { out.sandbox = true; out.sandboxDir = path.resolve(argv[++i]); }
     else if (a === '--port' && i + 1 < argv.length) out.port = Number(argv[++i]) || 19091;
     else if (a === '--ctl' && i + 1 < argv.length) out.ctlAddr = argv[++i];
     else if (a === '--rules' && i + 1 < argv.length) out.rulesFile = path.resolve(argv[++i]);
@@ -379,7 +398,7 @@ export function parseHubCliArgs(argv = process.argv.slice(2)) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cli = parseHubCliArgs();
-  const rt = cli.sandbox ? getRuntimePaths(path.join(path.dirname(cli.rulesFile || ''), '.')) : getRuntimePaths();
+  const rt = cli.sandbox ? getRuntimePaths(cli.sandboxDir || path.join(path.dirname(cli.rulesFile || ''), '.')) : getRuntimePaths();
   const genOpts = parseGenArgs([
     ...(cli.rulesFile ? ['--rules', cli.rulesFile] : []),
     ...(cli.portOffset ? ['--port-offset', String(cli.portOffset)] : []),

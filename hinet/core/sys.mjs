@@ -9,6 +9,43 @@ const execFileProm = promisify(execFile);
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export function atomicWriteFileSync(filePath, content) {
+  const target = path.resolve(filePath);
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(target)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
+  try {
+    if (typeof content === 'string') fs.writeFileSync(tmp, content, 'utf8');
+    else fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    try { if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true }); } catch {}
+    throw err;
+  }
+}
+
+export async function stopPidGracefully(pid, { platform = process.platform, gsudoPath = null, timeoutMs = 2500 } = {}) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  if (!isPidAlive(n)) return false;
+  if (platform === 'win32') {
+    return killWinProcessTree(n, gsudoPath || resolveGsudoPath());
+  }
+  try { process.kill(n, 'SIGTERM'); } catch (err) { if (err?.code === 'ESRCH') return true; }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(n)) return true;
+    await sleep(80);
+  }
+  try { process.kill(n, 'SIGKILL'); } catch (err) { if (err?.code === 'ESRCH') return true; }
+  const killDeadline = Date.now() + 800;
+  while (Date.now() < killDeadline) {
+    if (!isPidAlive(n)) return true;
+    await sleep(50);
+  }
+  return !isPidAlive(n);
+}
+
 export async function execFileAsync(cmd, args = [], opts = {}) {
   try {
     const res = await execFileProm(cmd, args, {

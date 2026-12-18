@@ -39,6 +39,7 @@ var (
 	procCreateIconIndirect     = modUser32.NewProc("CreateIconIndirect")
 	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
 	procShellNotifyIconW       = modShell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW          = modShell32.NewProc("ShellExecuteW")
 	procCreateDIBSection       = modGdi32.NewProc("CreateDIBSection")
 	procCreateBitmap           = modGdi32.NewProc("CreateBitmap")
 	procDeleteObject           = modGdi32.NewProc("DeleteObject")
@@ -65,8 +66,10 @@ const (
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
-	nifInfo    = 0x00000010
-	niifInfo   = 0x00000001
+	nifInfo     = 0x00000010
+	niifInfo    = 0x00000001
+	niifWarning = 0x00000002
+	niifError   = 0x00000003
 
 	mfString    = 0x00000000
 	mfChecked   = 0x00000008
@@ -76,6 +79,7 @@ const (
 	tpmBottomAlign = 0x0020
 	tpmReturnCmd   = 0x0100
 
+	swHide    = 0
 	swRestore = 9
 	swShow    = 5
 
@@ -286,4 +290,40 @@ func registerWindowMessage(name string) uint32 {
 	}
 	ret, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(pName)))
 	return uint32(ret)
+}
+
+func shellExecuteRunAs(file, params, workDir string) error {
+	pVerb, err := syscall.UTF16PtrFromString("runas")
+	if err != nil {
+		return err
+	}
+	pFile, err := syscall.UTF16PtrFromString(file)
+	if err != nil {
+		return err
+	}
+	var pParams, pDir *uint16
+	if params != "" {
+		pParams, err = syscall.UTF16PtrFromString(params)
+		if err != nil {
+			return err
+		}
+	}
+	if workDir != "" {
+		pDir, err = syscall.UTF16PtrFromString(workDir)
+		if err != nil {
+			return err
+		}
+	}
+	ret, _, callErr := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(pVerb)),
+		uintptr(unsafe.Pointer(pFile)),
+		uintptr(unsafe.Pointer(pParams)),
+		uintptr(unsafe.Pointer(pDir)),
+		swHide,
+	)
+	if ret <= 32 {
+		return fmt.Errorf("ShellExecuteW runas failed (code=%d): %v", ret, callErr)
+	}
+	return nil
 }

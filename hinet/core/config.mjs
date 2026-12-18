@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { atomicWriteFileSync } from './sys.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HINET_DIR = path.resolve(__dirname, '..');
@@ -23,13 +24,30 @@ export function getDefaultPaths() {
   const devCache = process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache');
   const devTmp = process.env.DEV_TMP?.trim() || os.tmpdir();
   const appCache = path.join(devCache, 'HiNetManager');
+  const rulesTemplateFile = path.join(HINET_DIR, 'hinet-rules.yaml');
+  const userRulesFile = path.join(appCache, 'hinet-rules.yaml');
   return {
     devCache, devTmp, agentsRoot: process.env.AGENTS_ROOT?.trim() || '', appCache,
-    rulesFile: path.join(HINET_DIR, 'hinet-rules.yaml'),
+    rulesTemplateFile, userRulesFile, rulesFile: userRulesFile,
     uiDir: path.join(appCache, 'ui'), rulesDir: path.join(appCache, 'rules'), providersDir: path.join(appCache, 'providers'),
     cnIpFile: path.join(appCache, 'rules', 'cn-ip.mrs'), cnDomainFile: path.join(appCache, 'rules', 'cn-domain.mrs'),
     subCacheFile: path.join(appCache, 'sub-cache.yaml'),
   };
+}
+
+export function resolveRulesFile(rulesPath = null, defaults = getDefaultPaths()) {
+  const deployedTemplate = path.join(HINET_DIR, 'hinet-rules.template.yaml');
+  const templateFallback = fs.existsSync(defaults.rulesTemplateFile)
+    ? defaults.rulesTemplateFile
+    : (fs.existsSync(deployedTemplate) ? deployedTemplate : defaults.rulesTemplateFile);
+  if (!rulesPath) {
+    return fs.existsSync(defaults.userRulesFile) ? defaults.userRulesFile : templateFallback;
+  }
+  const resolved = path.resolve(rulesPath);
+  if (resolved === path.resolve(defaults.userRulesFile)) {
+    return fs.existsSync(resolved) ? resolved : templateFallback;
+  }
+  return resolved;
 }
 
 function parsePort(raw, label) {
@@ -114,8 +132,9 @@ export function parseGenArgs(argv) {
 }
 
 export function loadRulesFile(rulesPath) {
-  if (!fs.existsSync(rulesPath)) throw new Error(`未找到外部规则文件: ${rulesPath}`);
-  const parsed = YAML.parse(fs.readFileSync(rulesPath, 'utf8')) || {};
+  const effectivePath = resolveRulesFile(rulesPath);
+  if (!fs.existsSync(effectivePath)) throw new Error(`未找到外部规则文件: ${effectivePath}`);
+  const parsed = YAML.parse(fs.readFileSync(effectivePath, 'utf8')) || {};
   const profileMode = parsed.profile_mode || (String(parsed.overseas_default || 'direct').toLowerCase() === 'direct' ? 'company_direct' : 'cn_anti_gfw');
   if (!['company_direct', 'cn_anti_gfw'].includes(profileMode)) throw new Error(`无效 profile_mode: ${profileMode}`);
   const takeoverMode = parsed.takeover_mode || (parsed.tun?.enable === false ? 'port_only' : 'tun');
@@ -268,8 +287,7 @@ function resolveProviders(opts, facts, rulesCfg, defaults) {
   const activeLinks = (rulesCfg.share_links || []).filter((x) => x && (typeof x === 'string' || x.enabled !== false)).map((x) => (typeof x === 'string' ? x.trim() : String(x.uri || '').trim())).filter(Boolean);
   const shareFile = path.join(opts.providersDir, 'share-links.txt');
   if (activeLinks.length > 0) {
-    fs.mkdirSync(path.dirname(shareFile), { recursive: true });
-    fs.writeFileSync(shareFile, `${activeLinks.join('\n')}\n`, 'utf8');
+    atomicWriteFileSync(shareFile, `${activeLinks.join('\n')}\n`);
     proxyProviders['share-links'] = { type: 'file', path: shareFile, ...makeProviderBase(facts.publicIf) };
   } else if (fs.existsSync(shareFile)) fs.rmSync(shareFile, { force: true });
   return { proxyProviders, providerErrors };
@@ -521,10 +539,7 @@ export async function generateConfig(opts) {
     ruleCount: cfg.rules.length, policyCount: Object.keys(cfg.dns['nameserver-policy'] || {}).length,
   };
   if (opts.out) {
-    fs.mkdirSync(path.dirname(opts.out), { recursive: true });
-    const tmpOut = `${opts.out}.tmp-${process.pid}`;
-    fs.writeFileSync(tmpOut, yamlText, 'utf8');
-    fs.renameSync(tmpOut, opts.out);
+    atomicWriteFileSync(opts.out, yamlText);
   }
   return { yamlText, summary, cfg };
 }

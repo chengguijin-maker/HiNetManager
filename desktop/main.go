@@ -4,8 +4,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -38,60 +37,47 @@ type overviewResp struct {
 }
 
 type trayState struct {
-	mu           sync.RWMutex
-	reachable    bool
-	sandbox      bool
-	takeoverMode string
-	profileMode  string
-	zashboardUrl string
+	mu              sync.RWMutex
+	hubReachable    bool
+	kernelReachable bool
+	sandbox         bool
+	takeoverMode    string
+	profileMode     string
+	zashboardUrl    string
+}
+
+func (s *trayState) snapshot() TraySnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return TraySnapshot{
+		HubReachable:    s.hubReachable,
+		KernelReachable: s.kernelReachable,
+		Sandbox:         s.sandbox,
+		TakeoverMode:    s.takeoverMode,
+		ProfileMode:     s.profileMode,
+	}
 }
 
 type selfTestReport struct {
-	Ok             bool   `json:"ok"`
-	TrayRegistered bool   `json:"trayRegistered"`
-	WindowVerified bool   `json:"windowVerified"`
-	WebviewEngine  string `json:"webviewEngine"`
-	HubUrl         string `json:"hubUrl"`
-	HubReachable   bool   `json:"hubReachable"`
-	TrayState      string `json:"trayState"`
-	TakeoverMode   string `json:"takeoverMode"`
-	ProfileMode    string `json:"profileMode"`
-	Error          string `json:"error,omitempty"`
-}
-
-func normalizeHubUrl(raw string) string {
-	u := strings.TrimSpace(raw)
-	if u == "" {
-		u = "http://127.0.0.1:19091/"
-	}
-	if !strings.HasSuffix(u, "/") {
-		u += "/"
-	}
-	return u
+	Ok              bool   `json:"ok"`
+	TrayRegistered  bool   `json:"trayRegistered"`
+	WindowVerified  bool   `json:"windowVerified"`
+	WebviewEngine   string `json:"webviewEngine"`
+	HubUrl          string `json:"hubUrl"`
+	HubReachable    bool   `json:"hubReachable"`
+	KernelReachable bool   `json:"kernelReachable"`
+	TrayState       string `json:"trayState"`
+	TakeoverMode    string `json:"takeoverMode"`
+	ProfileMode     string `json:"profileMode"`
+	Error           string `json:"error,omitempty"`
 }
 
 func defaultUserDataDir(hubUrl string) string {
-	if strings.Contains(hubUrl, ":29091") {
-		base := strings.TrimSpace(os.Getenv("DEV_TMP"))
-		if base == "" {
-			base = `C:\dev\tmp`
-		}
-		return filepath.Join(base, "HiNetManager", "dev-sandbox", "desktop-webview")
-	}
-	base := strings.TrimSpace(os.Getenv("DEV_CACHE"))
-	if base == "" {
-		base = `C:\dev\cache`
-	}
-	return filepath.Join(base, "HiNetManager", "desktop-webview")
-}
-
-func shortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:4])
+	return resolveUserDataDir(hubUrl, os.Getenv)
 }
 
 func fetchOverview(hubUrl string) (*overviewResp, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Get(hubUrl + "api/overview")
 	if err != nil {
 		return nil, err
@@ -109,6 +95,26 @@ func fetchOverview(hubUrl string) (*overviewResp, error) {
 		return nil, err
 	}
 	return &ov, nil
+}
+
+func probeEndpoints(hubUrl, kernelVersionURL string) (*overviewResp, error, bool) {
+	var (
+		wg       sync.WaitGroup
+		ov       *overviewResp
+		ovErr    error
+		kernelOk bool
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ov, ovErr = fetchOverview(hubUrl)
+	}()
+	go func() {
+		defer wg.Done()
+		kernelOk = probeKernelVersion(kernelVersionURL, kernelProbeTimeout)
+	}()
+	wg.Wait()
+	return ov, ovErr, kernelOk
 }
 
 func postMode(hubUrl string, payload map[string]string) error {
@@ -210,21 +216,6 @@ func verifyWindowSubprocess(exePath, targetUrl, userDataDir string) (bool, strin
 	return true, res.Engine, nil
 }
 
-func colorKeyForState(st *trayState) string {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	if !st.reachable {
-		return "offline"
-	}
-	if st.sandbox || st.takeoverMode == "port_only" {
-		return "amber"
-	}
-	if st.takeoverMode == "system_proxy" {
-		return "blue"
-	}
-	return "green"
-}
-
 func runSelfTest(hubUrl, userDataDir, selfTestOut string) {
 	runtime.LockOSThread()
 	enablePerMonitorDpi()
@@ -241,24 +232,32 @@ func runSelfTest(hubUrl, userDataDir, selfTestOut string) {
 		os.Exit(1)
 	}
 
-	// 2. Overview probe
-	if ov, err := fetchOverview(hubUrl); err == nil {
+	// 2. Dual probe (Hub overview + Kernel /version)
+	kernelEp := deriveKernelEndpoint(hubUrl)
+	ov, ovErr, kernelOk := probeEndpoints(hubUrl, kernelEp.VersionURL)
+	rep.KernelReachable = kernelOk
+	snap := TraySnapshot{
+		KernelReachable: kernelOk,
+		Sandbox:         kernelEp.Sandbox,
+		TakeoverMode:    defaultTakeoverMode,
+		ProfileMode:     defaultProfileMode,
+	}
+	if ovErr == nil && ov != nil {
 		rep.HubReachable = true
 		rep.TakeoverMode = ov.TakeoverMode
 		rep.ProfileMode = ov.ProfileMode
-		if ov.Sandbox || strings.Contains(hubUrl, ":29091") {
-			rep.TrayState = "amber"
-		} else if ov.TakeoverMode == "system_proxy" {
-			rep.TrayState = "blue"
-		} else if ov.TakeoverMode == "port_only" {
-			rep.TrayState = "amber"
-		} else {
-			rep.TrayState = "green"
+		snap.HubReachable = true
+		snap.Sandbox = ov.Sandbox || kernelEp.Sandbox
+		if ov.TakeoverMode != "" {
+			snap.TakeoverMode = ov.TakeoverMode
+		}
+		if ov.ProfileMode != "" {
+			snap.ProfileMode = ov.ProfileMode
 		}
 	} else {
 		rep.HubReachable = false
-		rep.TrayState = "offline"
 	}
+	rep.TrayState = evaluateTrayVisual(snap).ColorKey
 
 	// 3. Tray icon registration test
 	hIcon, iErr := createColorCircleIcon(245, 158, 11)
@@ -330,6 +329,9 @@ const (
 	cmdModePortOnly
 	cmdProfileCompany
 	cmdProfileAntiGfw
+	cmdRescueRestore
+	cmdRescueNative
+	cmdRescueRestartHub
 	cmdRefreshNow
 	cmdExitTray
 )
@@ -370,16 +372,18 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		}
 	}()
 
+	kernelEp := deriveKernelEndpoint(hubUrl)
 	state := &trayState{
-		takeoverMode: "tun",
-		profileMode:  "company_direct",
-		zashboardUrl: "http://127.0.0.1:19090/ui/",
-		sandbox:      strings.Contains(hubUrl, ":29091"),
+		takeoverMode: defaultTakeoverMode,
+		profileMode:  defaultProfileMode,
+		zashboardUrl: kernelEp.ZashboardURL,
+		sandbox:      kernelEp.Sandbox,
 	}
 
 	var childMu sync.Mutex
 	var activeWorker *exec.Cmd
 	exePath, _ := os.Executable()
+	var rescueBusy atomic.Bool
 
 	openWindow := func(urlToOpen string) {
 		childMu.Lock()
@@ -428,29 +432,40 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		HIcon:            icons["amber"],
 	}
 
-	updateTrayVisual := func(balloon string) {
+	var balloonMu sync.Mutex
+	var pendingBalloon string
+	var pendingBalloonFlags uint32 = niifInfo
+
+	notifyBalloon := func(text string, infoFlags uint32) {
+		if text != "" {
+			balloonMu.Lock()
+			pendingBalloon = text
+			pendingBalloonFlags = infoFlags
+			balloonMu.Unlock()
+		}
+		if trayHwnd != 0 {
+			_, _, _ = procPostMessageW.Call(trayHwnd, wmStateUpdated, 0, 0)
+		}
+	}
+
+	updateTrayVisual := func(balloon string, infoFlags uint32) {
 		if trayHwnd == 0 {
 			return
 		}
-		key := colorKeyForState(state)
-		if ic, ok := icons[key]; ok {
+		visual := evaluateTrayVisual(state.snapshot())
+		if ic, ok := icons[visual.ColorKey]; ok {
 			nid.HIcon = ic
 		}
-		state.mu.RLock()
-		tip := fmt.Sprintf("HiNetManager (%s | %s)", state.takeoverMode, state.profileMode)
-		if !state.reachable {
-			tip = "HiNetManager (离线)"
-		} else if state.sandbox {
-			tip = fmt.Sprintf("HiNetManager 沙箱 (%s)", state.profileMode)
-		}
-		state.mu.RUnlock()
 
 		nid.HWnd = trayHwnd
 		nid.UFlags = nifMessage | nifIcon | nifTip
-		copyUTF16Fixed(nid.SzTip[:], tip)
+		copyUTF16Fixed(nid.SzTip[:], visual.Tooltip)
 		if balloon != "" {
+			if infoFlags == 0 {
+				infoFlags = niifInfo
+			}
 			nid.UFlags |= nifInfo
-			nid.DwInfoFlags = niifInfo
+			nid.DwInfoFlags = infoFlags
 			copyUTF16Fixed(nid.SzInfoTitle[:], "HiNetManager")
 			copyUTF16Fixed(nid.SzInfo[:], balloon)
 		}
@@ -460,13 +475,14 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 	}
 
 	pollOnce := func() {
-		ov, err := fetchOverview(hubUrl)
+		ov, ovErr, kernelOk := probeEndpoints(hubUrl, kernelEp.VersionURL)
 		state.mu.Lock()
-		if err != nil {
-			state.reachable = false
+		state.kernelReachable = kernelOk
+		if ovErr != nil || ov == nil {
+			state.hubReachable = false
 		} else {
-			state.reachable = true
-			state.sandbox = ov.Sandbox || strings.Contains(hubUrl, ":29091")
+			state.hubReachable = true
+			state.sandbox = ov.Sandbox || kernelEp.Sandbox
 			if ov.TakeoverMode != "" {
 				state.takeoverMode = ov.TakeoverMode
 			}
@@ -481,6 +497,23 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		if trayHwnd != 0 {
 			_, _, _ = procPostMessageW.Call(trayHwnd, wmStateUpdated, 0, 0)
 		}
+	}
+
+	runRescueAsync := func(action func(exePath, hubUrl string) (string, bool)) {
+		if !rescueBusy.CompareAndSwap(false, true) {
+			notifyBalloon("已有应急操作正在执行中，请稍候", niifWarning)
+			return
+		}
+		go func() {
+			defer rescueBusy.Store(false)
+			msg, ok := action(exePath, hubUrl)
+			pollOnce()
+			flags := uint32(niifInfo)
+			if !ok {
+				flags = niifWarning
+			}
+			notifyBalloon(msg, flags)
+		}()
 	}
 
 	showContextMenu := func(hwnd uintptr) {
@@ -517,6 +550,10 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		addItem(cmdProfileCompany, "分流场景: 公司办公直连", pMode == "company_direct")
 		addItem(cmdProfileAntiGfw, "分流场景: 抗污染海外代理", pMode == "cn_anti_gfw")
 		addSep()
+		addItem(cmdRescueRestore, "应急: 恢复上次正常网络", false)
+		addItem(cmdRescueNative, "应急: 退回 Windows 原生网络 (停接管)", false)
+		addItem(cmdRescueRestartHub, "应急: 仅重启管理界面 (不动核心)", false)
+		addSep()
 		addItem(cmdRefreshNow, "立即刷新状态", false)
 		addItem(cmdExitTray, "退出桌面托盘 (后台服务继续运行)", false)
 
@@ -535,7 +572,7 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		if wmTaskbarCreated != 0 && message == wmTaskbarCreated {
 			nid.HWnd = hwnd
 			_ = shellNotifyIcon(nimAdd, &nid)
-			updateTrayVisual("")
+			updateTrayVisual("", niifInfo)
 			return 0
 		}
 		switch message {
@@ -548,11 +585,17 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 			}
 			return 0
 		case wmWakeWindow:
-			updateTrayVisual("")
+			updateTrayVisual("", niifInfo)
 			openWindow(hubUrl)
 			return 0
 		case wmStateUpdated:
-			updateTrayVisual("")
+			balloonMu.Lock()
+			msgText := pendingBalloon
+			msgFlags := pendingBalloonFlags
+			pendingBalloon = ""
+			pendingBalloonFlags = niifInfo
+			balloonMu.Unlock()
+			updateTrayVisual(msgText, msgFlags)
 			return 0
 		case wmCommand:
 			switch int(wParam & 0xffff) {
@@ -567,37 +610,53 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 				go func() {
 					if err := postMode(hubUrl, map[string]string{"takeover_mode": "tun"}); err == nil {
 						pollOnce()
-						updateTrayVisual("已切换接管模式: TUN 全局")
+						notifyBalloon("已切换接管模式: TUN 全局", niifInfo)
+					} else {
+						notifyBalloon(fmt.Sprintf("切换接管模式失败: %v", err), niifWarning)
 					}
 				}()
 			case cmdModeSysProxy:
 				go func() {
 					if err := postMode(hubUrl, map[string]string{"takeover_mode": "system_proxy"}); err == nil {
 						pollOnce()
-						updateTrayVisual("已切换接管模式: 系统代理")
+						notifyBalloon("已切换接管模式: 系统代理", niifInfo)
+					} else {
+						notifyBalloon(fmt.Sprintf("切换接管模式失败: %v", err), niifWarning)
 					}
 				}()
 			case cmdModePortOnly:
 				go func() {
 					if err := postMode(hubUrl, map[string]string{"takeover_mode": "port_only"}); err == nil {
 						pollOnce()
-						updateTrayVisual("已切换接管模式: 仅端口监听")
+						notifyBalloon("已切换接管模式: 仅端口监听", niifInfo)
+					} else {
+						notifyBalloon(fmt.Sprintf("切换接管模式失败: %v", err), niifWarning)
 					}
 				}()
 			case cmdProfileCompany:
 				go func() {
 					if err := postMode(hubUrl, map[string]string{"profile_mode": "company_direct"}); err == nil {
 						pollOnce()
-						updateTrayVisual("已切换分流场景: 公司办公直连")
+						notifyBalloon("已切换分流场景: 公司办公直连", niifInfo)
+					} else {
+						notifyBalloon(fmt.Sprintf("切换分流场景失败: %v", err), niifWarning)
 					}
 				}()
 			case cmdProfileAntiGfw:
 				go func() {
 					if err := postMode(hubUrl, map[string]string{"profile_mode": "cn_anti_gfw"}); err == nil {
 						pollOnce()
-						updateTrayVisual("已切换分流场景: 抗污染海外代理")
+						notifyBalloon("已切换分流场景: 抗污染海外代理", niifInfo)
+					} else {
+						notifyBalloon(fmt.Sprintf("切换分流场景失败: %v", err), niifWarning)
 					}
 				}()
+			case cmdRescueRestore:
+				runRescueAsync(runRescueRestore)
+			case cmdRescueNative:
+				runRescueAsync(runRescueNativeNetwork)
+			case cmdRescueRestartHub:
+				runRescueAsync(runRescueRestartHub)
 			case cmdRefreshNow:
 				go pollOnce()
 			case cmdExitTray:

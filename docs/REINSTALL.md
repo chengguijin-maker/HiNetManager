@@ -1,6 +1,6 @@
 # HiNetManager 重装与换机恢复手册
 
-本手册面向 Windows 11 宿主 + WSL2（`mirrored` 网络模式）双端环境，提供 **HiNetManager** 从零安装、换机迁移、非源码资产拉齐到验收与回滚的完整 7 步闭环指南。
+本手册面向 Windows 11 宿主 + WSL2（`mirrored` 网络模式）双端环境，提供 **HiNetManager** 从零安装、换机迁移、非源码资产拉齐、应急逃生到验收与回滚的完整指南。
 
 > 所有路径均以契约变量（`${AGENTS_ROOT}`、`${APPS_ROOT}`、`${DEV_ROOT}`、`${DEV_CACHE}`、`${DEV_TMP}`、`${DEV_LOGS}`、`${DEV_2REMOVE}`）表达，请确保已通过 `device-ctx` 完成本机环境变量落地。
 
@@ -74,10 +74,15 @@ node --test hinet/tests/*.test.mjs
    # 若为 strict 模式且未放行，执行：
    node "${AGENTS_ROOT}/skills/common/hi-runtime/bin/device-ctx.mjs" fs-allow "${APPS_ROOT}\\HiNetManager" --confirmed
    ```
-2. 执行部署脚本同步二进制（`HiNetManager.exe`、`HiNetDesktop.exe`、`wintun.dll`、`sysproxy.exe`）、控制器与规则模板至 `${APPS_ROOT}/HiNetManager/`：
+2. 执行部署脚本同步二进制（`HiNetManager.exe`、`HiNetDesktop.exe`、`wintun.dll`、`sysproxy.exe`）、控制器、规则模板与零依赖应急脚本 `rescue.cmd` 至 `${APPS_ROOT}/HiNetManager/`：
    ```bash
    node hinet/deploy-win.mjs
    ```
+   - **规则保护（默认不覆盖）**：仓库 `hinet/hinet-rules.yaml` 始终同步为模板 `${APPS_ROOT}/HiNetManager/hinet/hinet-rules.template.yaml`；线上用户规则位于 `${DEV_CACHE}/HiNetManager/hinet-rules.yaml`，仅在首次不存在时初始化复制，已存在时默认绝对不覆盖（输出 `rulesPreserved: true`）。如需以仓库模板强制覆盖，必须显式传入 `--overwrite-rules`（覆盖前自动备份至 `hinet-rules.yaml.bak`）：
+     ```bash
+     node hinet/deploy-win.mjs --overwrite-rules
+     ```
+   - **二进制安全替换与重启提示**：二进制哈希变化时先备份旧版本为 `<exe>.prev` 再原子替换；若被运行中进程占用则清理临时文件并保留原文件。仅 JS/Hub 文件变动时只需执行 `node hinet/hinet-ctl.mjs hub-restart`（不动网络核心），核心二进制变化时请在维护窗口重启核心。
 
 ## 5. 恢复凭据与 `hi-runtime` 接入
 
@@ -112,7 +117,30 @@ node --test hinet/tests/*.test.mjs
    - 分别在 Windows 与 WSL2 验证公网裸连（如 `baidu.com` / `google.com`）与 `127.0.0.1:10820`（飞书/信鸿办公专口）及 `127.0.0.1:17890`（主混合代理口）可用性；
    - **后续二次开发**：如需修改规则或调试 Hub，务必使用 `node hinet/hinet-ctl.mjs dev-sandbox start --platform windows`（独立 `29090`/`29091` 端口 + 强制无 TUN），桌面端调试可使用 `hinet-service.mjs desktop --sandbox` 或 `HiNetDesktop.exe --hub-url http://127.0.0.1:29091/`，禁止直接对线上主实例试错。
 
-## 7. 常见重装坑速查与安全卸载
+## 7. 断网应急恢复（零依赖 30 秒逃生）
+
+出现断网、管理界面离线或坏配置导致核心异常时，按以下三级零依赖方式快速逃生（前两级完全不依赖 Node.js、WSL2 与外网）：
+
+1. **托盘右键应急菜单（首选，直接操作本机进程）**：
+   - **核心正常但管理界面离线**：托盘显示琥珀色提示 `HiNetManager (核心正常 | 管理界面离线)`，右键执行 **`应急: 仅重启管理界面 (不动核心)`** 刷新 `19091` 面板，不中断现有网络。
+   - **核心离线或配置异常**：右键执行 **`应急: 恢复上次正常网络`**，直接用 `${DEV_CACHE}/HiNetManager/last-known-good/runtime-config.yaml` 离线拉起核心。
+   - **立即退出接管**：右键执行 **`应急: 退回 Windows 原生网络 (停接管)`**，仅当系统代理指向 `127.0.0.1:17890` 时关闭系统代理（保留其他外部代理或 ProxyGuard），并终止核心释放 TUN 网卡。
+2. **零依赖应急脚本 `${APPS_ROOT}/HiNetManager/rescue.cmd`**（托盘未启动或不可用时）：
+   - 双击进入交互菜单，或直接在 Windows 终端/管理员命令行执行：
+     ```cmd
+     rescue.cmd --restore   :: 校验并用 last-known-good\runtime-config.yaml 离线拉起核心
+     rescue.cmd --native    :: 仅在系统代理为 127.0.0.1:17890 时关闭代理并停核心，退回原生双网卡
+     rescue.cmd --diag      :: 离线检查进程、19090/19091/17890/17820 端口、系统代理、兜底配置与最近 20 行日志
+     ```
+3. **CLI 离线回滚（Node.js 可用且核心已死/控制口不可达时）**：
+   ```bash
+   # 直接基于 last-known-good 离线拉起核心并还原用户规则（不联网、不重新生成配置）
+   node hinet/hinet-ctl.mjs rollback --offline
+   # 或指定历史快照 ID 离线恢复
+   node hinet/hinet-ctl.mjs rollback --offline --id <snapshotId>
+   ```
+
+## 8. 常见重装坑速查与安全卸载
 
 ### 常见坑速查表
 
