@@ -724,6 +724,14 @@ test('v4.0: buildSafePaths includes sandboxDir, providersDir, rulesDir, appCache
   assert.ok(sp.includes('/tmp/custom-ui'));
 });
 
+test('v4.0: buildSafePaths includes non-sandbox tmpDir and configFile dir for PUT /configs hot reload', () => {
+  const rt = getRuntimePaths();
+  const sp = buildSafePaths(rt, { out: '/tmp/custom-out/runtime-config.yaml' }).split(path.delimiter);
+  assert.ok(sp.includes(rt.tmpDir), `SAFE_PATHS must include tmpDir: ${rt.tmpDir}`);
+  assert.ok(sp.includes(path.dirname(rt.configFile)), `SAFE_PATHS must include configFile dir: ${path.dirname(rt.configFile)}`);
+  assert.ok(sp.includes('/tmp/custom-out'), 'SAFE_PATHS must include explicit --out parent dir');
+});
+
 test('v4.0: buildSysProxyCliArgs uses getlantern sysproxy-cmd on/off format (never global/set)', () => {
   assert.deepEqual(buildSysProxyCliArgs('on', '127.0.0.1', '17890'), ['on', '127.0.0.1', '17890']);
   assert.deepEqual(buildSysProxyCliArgs('off', '127.0.0.1', '17890'), ['off', '127.0.0.1', '17890']);

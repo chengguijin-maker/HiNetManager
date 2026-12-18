@@ -84,7 +84,9 @@ export const readSinglePidFile = (filePath) => {
 export function buildSafePaths(rt, genOpts = {}, extra = []) {
   const defaults = getDefaultPaths();
   return [...new Set([
-    rt?.workDir, rt?.sandboxDir, rt?.providersDir, rt?.rulesDir, rt?.uiDir,
+    rt?.workDir, rt?.tmpDir, rt?.sandboxDir, rt?.providersDir, rt?.rulesDir, rt?.uiDir,
+    rt?.configFile ? path.dirname(rt.configFile) : null,
+    genOpts?.out ? path.dirname(path.resolve(genOpts.out)) : null,
     defaults.appCache, defaults.providersDir, defaults.rulesDir, defaults.uiDir,
     genOpts?.providersDir, genOpts?.rulesDir, genOpts?.uiDir,
     ...(Array.isArray(extra) ? extra : []),
