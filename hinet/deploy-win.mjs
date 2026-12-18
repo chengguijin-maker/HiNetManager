@@ -218,7 +218,6 @@ export function deployWin(opts, deps = {}) {
   }
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);
-  cpBin(path.join(repoRoot, 'bin', 'node.exe'), path.join(opts.target, 'bin', 'node.exe'), true);
 
   const dataDir = opts.dataDir || opts.winCache || path.join(opts.target, 'data');
   const wintunCandidates = [

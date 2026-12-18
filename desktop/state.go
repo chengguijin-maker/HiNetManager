@@ -69,7 +69,6 @@ type RescuePaths struct {
 	RepoRoot            string
 	KernelExe           string
 	SysProxyExe         string
-	BundledNodeExe      string
 	CtlScript           string
 	DataDir             string
 	AppCacheDir         string
@@ -313,7 +312,6 @@ func resolveRescuePaths(exePath, hubUrl string, getenv func(string) string) Resc
 		RepoRoot:            appHome,
 		KernelExe:           joinPathCompat(binDir, "HiNetManager.exe"),
 		SysProxyExe:         joinPathCompat(binDir, "sysproxy.exe"),
-		BundledNodeExe:      joinPathCompat(binDir, "node.exe"),
 		CtlScript:           joinPathCompat(appHome, "hinet", "hinet-ctl.mjs"),
 		DataDir:             dataDir,
 		AppCacheDir:         dataDir,
@@ -366,25 +364,6 @@ func buildHubRestartArgs(ctlScript string, sandbox bool) []string {
 		return []string{ctlScript, "hub-restart", "--sandbox"}
 	}
 	return []string{ctlScript, "hub-restart"}
-}
-
-func selectNodeExePath(bundledNode string, fileExists func(string) bool, lookPath func(string) (string, error), fallbacks []string) string {
-	if b := strings.TrimSpace(bundledNode); b != "" && fileExists != nil && fileExists(b) {
-		return b
-	}
-	if lookPath != nil {
-		if p, err := lookPath("node.exe"); err == nil && strings.TrimSpace(p) != "" {
-			return strings.TrimSpace(p)
-		}
-	}
-	if fileExists != nil {
-		for _, p := range fallbacks {
-			if c := strings.TrimSpace(p); c != "" && fileExists(c) {
-				return c
-			}
-		}
-	}
-	return ""
 }
 
 func buildSandboxKernelPidPSCommand(controlPort int) string {

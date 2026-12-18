@@ -175,18 +175,24 @@ func disableSysProxyWindows(sysProxyExe, expectedHostPort string) error {
 	return lastErr
 }
 
-func findNodeExePath(bundledNode string) string {
+func findNodeExePath() string {
+	if p, err := exec.LookPath("node.exe"); err == nil && p != "" {
+		return p
+	}
 	candidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles"), "nodejs", "node.exe"),
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "nodejs", "node.exe"),
 		filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "nodejs", "node.exe"),
 		`C:\Program Files\nodejs\node.exe`,
 	}
-	fileExists := func(p string) bool {
-		st, err := os.Stat(p)
-		return err == nil && !st.IsDir()
+	for _, p := range candidates {
+		if p != "" {
+			if _, err := os.Stat(p); err == nil {
+				return p
+			}
+		}
 	}
-	return selectNodeExePath(bundledNode, fileExists, exec.LookPath, candidates)
+	return ""
 }
 
 func runRescueRestore(exePath, hubUrl string) (string, bool) {
@@ -286,7 +292,7 @@ func runRescueRestartHub(exePath, hubUrl string) (string, bool) {
 	if _, err := os.Stat(paths.CtlScript); err != nil {
 		return fmt.Sprintf("重启管理界面失败：未找到 %s", paths.CtlScript), false
 	}
-	nodeExe := findNodeExePath(paths.BundledNodeExe)
+	nodeExe := findNodeExePath()
 	if nodeExe == "" {
 		return "重启管理界面失败：未找到 node.exe", false
 	}

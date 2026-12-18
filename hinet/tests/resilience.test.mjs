@@ -1025,14 +1025,15 @@ test('Case 10: generated config uses relative paths under dataDir and survives m
       timeout: 15000,
     });
 
-    // 验证 start.cmd 编码、CRLF、优先 bin\node.exe 与无 Node 离线降级逻辑
+    // 验证 start.cmd 编码、CRLF、调用系统 node.exe 与无 Node 离线降级逻辑
     const startPath = path.join(REPO_ROOT, 'hinet', 'start.cmd');
     const buf = fs.readFileSync(startPath);
     assert.equal(buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, false, 'start.cmd must not have BOM');
     const txt = buf.toString('utf8');
     assert.ok(txt.includes('\r\n'), 'start.cmd must use CRLF');
     assert.equal(txt.replace(/\r\n/g, '').includes('\n'), false, 'start.cmd must not contain bare LF');
-    assert.ok(txt.includes('%BIN_DIR%\\node.exe'), 'start.cmd must prefer bundled bin\\node.exe');
+    assert.ok(txt.includes('where node.exe'), 'start.cmd must locate system node.exe');
+    assert.equal(txt.includes('%BIN_DIR%\\node.exe'), false, 'start.cmd must not require bundled bin\\node.exe');
     assert.ok(txt.includes('--restore'), 'start.cmd must fall back to rescue.cmd --restore when node is absent');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -120,9 +120,9 @@ node --test hinet/tests/*.test.mjs
 ## 7. 便携式布局与断网应急恢复（零依赖 30 秒逃生）
 
 HiNetManager 采用**便携式自包含布局**：所有程序与可变数据均锚定在自身根目录 `<APP_HOME>` 下（零环境变量依赖，整包拷贝即可迁移；仅在需要自定义数据区时支持 `--data-dir` 或 `HINET_DATA_DIR`）：
-- 程序区（升级覆盖）：`<APP_HOME>/bin/`（含可选内置 `node.exe`）、`<APP_HOME>/hinet/`、`<APP_HOME>/start.cmd`、`<APP_HOME>/rescue.cmd`
+- 程序区（升级覆盖）：`<APP_HOME>/bin/`、`<APP_HOME>/hinet/`、`<APP_HOME>/start.cmd`、`<APP_HOME>/rescue.cmd`
 - 数据区（升级永不覆写）：`<APP_HOME>/data/`（含 `hinet-rules.yaml`、`last-known-good/`、`snapshots/`、`providers/`、`rules/`、`ui/`、`runtime/`、`logs/`；生成的运行配置全部使用相对路径，整包换盘符/改目录名直接生效）
-- 一键导出绿色便携包：`node hinet/deploy-win.mjs --pack <目标目录>`；新电脑双击 `<APP_HOME>/start.cmd` 即可启动（优先使用 `bin/node.exe`，无 Node.js 时自动降级离线拉起核心与托盘）。
+- 一键导出绿色便携包：`node hinet/deploy-win.mjs --pack <目标目录>`；新电脑双击 `<APP_HOME>/start.cmd` 即可调用系统 Node.js 启动全套（未安装 Node.js 时自动降级离线拉起核心与托盘）。
 
 出现断网、管理界面离线或坏配置导致核心异常时，按以下三级零依赖方式快速逃生（前两级完全不依赖 Node.js、WSL2 与外网）：
 
