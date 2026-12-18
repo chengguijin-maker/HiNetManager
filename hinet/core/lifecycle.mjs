@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyPortOffset, generateConfig, getDefaultPaths, loadNetworkFacts, loadRulesFile, parseGenArgs } from './config.mjs';
 import {
-  cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs, execFileAsync, filterOrphanPids,
+  cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs, countWinDesktopProcesses, execFileAsync, filterOrphanPids,
   findWinHiNetPid, findWinHubPid, inspectFileFreshness, inspectWinBatchAsync, isPidAlive, isWinAdmin,
   killWinProcessTree, listWinHiNetProcesses, probeTcpPort, querySysProxyAsync,
   resolveGsudoPath, resolveRuntimeDir, sleep,
@@ -266,6 +266,32 @@ export function cmdSpawnDetached(specPath) {
   return { ok: true, pid: child.pid };
 }
 
+export function buildElevatedLaunchPsCmd(nodePath, ctlScript, specPath) {
+  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  return `Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__spawn-detached',${q(specPath)}) -Verb RunAs -WindowStyle Hidden`;
+}
+
+export function ensureDesktopTrayRunning(rt, hubPort = DEFAULT_HUB_PORT, {
+  platform = process.platform,
+  desktopExe = process.env.HINET_DESKTOP_BIN?.trim() || path.join(REPO_ROOT, 'bin', 'HiNetDesktop.exe'),
+  findDesktopCount = countWinDesktopProcesses,
+  spawnFn = spawn,
+} = {}) {
+  if (rt?.sandbox || platform !== 'win32') return { ok: true, skipped: true, reason: rt?.sandbox ? 'sandbox' : 'non-windows' };
+  if (!desktopExe || !fs.existsSync(desktopExe)) return { ok: true, skipped: true, reason: 'missing_desktop_exe' };
+  const pidFile = path.join(rt.tmpDir, 'HiNetDesktop.pid');
+  const existing = readSinglePidFile(pidFile);
+  if (existing?.alive || findDesktopCount() > 0) {
+    return { ok: true, started: false, alreadyRunning: true, pid: existing?.alive ? existing.pid : null };
+  }
+  const hubUrl = `http://127.0.0.1:${hubPort}/`;
+  fs.mkdirSync(rt.tmpDir, { recursive: true });
+  const c = spawnFn(desktopExe, ['--hub-url', hubUrl, '--minimized'], getDesktopSpawnOptions(true));
+  c?.unref?.();
+  if (c?.pid) fs.writeFileSync(pidFile, `${c.pid}\n`, 'utf8');
+  return { ok: true, started: true, alreadyRunning: false, pid: c?.pid ?? null, hubUrl };
+}
+
 async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foreground, noHub) {
   const safePaths = buildSafePaths(rt, genOpts);
   const env = { ...process.env, SAFE_PATHS: safePaths };
@@ -281,12 +307,12 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
     const specPath = path.join(rt.tmpDir, `elevated-launch-${process.pid}.json`);
     fs.writeFileSync(specPath, JSON.stringify({ binPath, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths }), 'utf8');
     const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
-    const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
-    const psCmd = `Start-Process -FilePath ${q(process.execPath)} -ArgumentList @(${q(ctlScript)},'__spawn-detached',${q(specPath)}) -Verb RunAs -WindowStyle Hidden -Wait`;
-    const er = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const psCmd = buildElevatedLaunchPsCmd(process.execPath, ctlScript, specPath);
+    const er = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
     if (er.status !== 0 && fs.existsSync(specPath)) try { fs.rmSync(specPath, { force: true }); } catch {}
-    const dl = Date.now() + 8000;
+    const dl = Date.now() + 12000;
     while (Date.now() < dl && !childPid) { childPid = findWinHiNetPid(Number(String(effectiveCtl).split(':')[1]) || 19090); if (!childPid) await sleep(250); }
+    if (fs.existsSync(specPath)) try { fs.rmSync(specPath, { force: true }); } catch {}
   } else {
     const outFd = fs.openSync(rt.logFile, 'a');
     const c = spawn(binPath, ['-d', rt.workDir, '-f', configPath], { detached: !foreground, stdio: ['ignore', outFd, outFd], windowsHide: true, env });
@@ -327,6 +353,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
       }
       if (!hubReady) throw new Error(`等待 Hub 控制台就绪超时 (127.0.0.1:${hubPort})`);
     }
+    try { ensureDesktopTrayRunning(rt, hubPort); } catch {}
   }
   return { childPid, verInfo, sysproxy, hubHandle };
 }
@@ -353,6 +380,7 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough, rt =
     if (foreground && !noHub) {
       const { startHubServer } = await import('../hub-server.mjs');
       hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: genOpts.secret });
+      try { ensureDesktopTrayRunning(rt, hubPort); } catch {}
     }
     const result = { ok: true, action: 'start', adopted: true, pid: realPid, hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`, reloaded: reloadRes.reloaded, sysproxy: reloadRes.sysproxy, summary: reloadRes.summary };
     if (foreground) {

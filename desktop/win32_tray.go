@@ -27,6 +27,7 @@ var (
 	procDispatchMessageW       = modUser32.NewProc("DispatchMessageW")
 	procPostQuitMessage        = modUser32.NewProc("PostQuitMessage")
 	procPostMessageW           = modUser32.NewProc("PostMessageW")
+	procRegisterWindowMessageW = modUser32.NewProc("RegisterWindowMessageW")
 	procFindWindowW            = modUser32.NewProc("FindWindowW")
 	procSetForegroundWindow    = modUser32.NewProc("SetForegroundWindow")
 	procShowWindow             = modUser32.NewProc("ShowWindow")
@@ -276,4 +277,13 @@ func copyUTF16Fixed(dst []uint16, s string) {
 func shellNotifyIcon(action uint32, data *notifyIconDataW) bool {
 	ret, _, _ := procShellNotifyIconW.Call(uintptr(action), uintptr(unsafe.Pointer(data)))
 	return ret != 0
+}
+
+func registerWindowMessage(name string) uint32 {
+	pName, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return 0
+	}
+	ret, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(pName)))
+	return uint32(ret)
 }

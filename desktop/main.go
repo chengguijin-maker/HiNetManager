@@ -454,7 +454,9 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 			copyUTF16Fixed(nid.SzInfoTitle[:], "HiNetManager")
 			copyUTF16Fixed(nid.SzInfo[:], balloon)
 		}
-		_ = shellNotifyIcon(nimModify, &nid)
+		if !shellNotifyIcon(nimModify, &nid) {
+			_ = shellNotifyIcon(nimAdd, &nid)
+		}
 	}
 
 	pollOnce := func() {
@@ -527,7 +529,15 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 		}
 	}
 
+	wmTaskbarCreated := registerWindowMessage("TaskbarCreated")
+
 	wndProc := syscall.NewCallback(func(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+		if wmTaskbarCreated != 0 && message == wmTaskbarCreated {
+			nid.HWnd = hwnd
+			_ = shellNotifyIcon(nimAdd, &nid)
+			updateTrayVisual("")
+			return 0
+		}
 		switch message {
 		case wmTrayCallback:
 			switch uint32(lParam) {
@@ -538,6 +548,7 @@ func runTrayDaemon(hubUrl, userDataDir string, minimized bool) {
 			}
 			return 0
 		case wmWakeWindow:
+			updateTrayVisual("")
 			openWindow(hubUrl)
 			return 0
 		case wmStateUpdated:

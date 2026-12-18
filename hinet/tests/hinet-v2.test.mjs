@@ -967,3 +967,55 @@ test('cmdSpawnDetached spawns process, writes log, and removes spec file', async
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('elevated launch command avoids -Wait blocking Hub startup and ensureDesktopTrayRunning launches minimized tray', async () => {
+  const mod = await import('../core/lifecycle.mjs');
+  assert.equal(typeof mod.buildElevatedLaunchPsCmd, 'function');
+  const psCmd = mod.buildElevatedLaunchPsCmd('C:\\node.exe', 'D:\\Apps\\HiNetManager\\hinet\\hinet-ctl.mjs', 'C:\\dev\\tmp\\spec.json');
+  assert.match(psCmd, /-Verb RunAs/);
+  assert.match(psCmd, /-WindowStyle Hidden/);
+  assert.equal(/\s-Wait(\s|$)/.test(psCmd), false, 'elevated Start-Process must not use -Wait (blocks 15s before 19091 Hub starts)');
+
+  assert.equal(typeof mod.ensureDesktopTrayRunning, 'function');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-tray-'));
+  try {
+    const fakeExe = path.join(tmpDir, 'HiNetDesktop.exe');
+    fs.writeFileSync(fakeExe, 'stub');
+    const spawned = [];
+    const rt = { sandbox: false, tmpDir };
+    const r1 = mod.ensureDesktopTrayRunning(rt, 19091, {
+      platform: 'win32',
+      desktopExe: fakeExe,
+      findDesktopCount: () => 0,
+      spawnFn: (exe, args, opts) => { spawned.push({ exe, args, opts }); return { pid: 54321, unref() {} }; },
+    });
+    assert.equal(r1.started, true);
+    assert.equal(r1.pid, 54321);
+    assert.equal(spawned.length, 1);
+    assert.deepEqual(spawned[0].args, ['--hub-url', 'http://127.0.0.1:19091/', '--minimized']);
+
+    const r2 = mod.ensureDesktopTrayRunning(rt, 19091, {
+      platform: 'win32',
+      desktopExe: fakeExe,
+      findDesktopCount: () => 1,
+      spawnFn: () => { throw new Error('should not spawn when already running'); },
+    });
+    assert.equal(r2.alreadyRunning, true);
+
+    const r3 = mod.ensureDesktopTrayRunning({ sandbox: true, tmpDir }, 29091, {
+      platform: 'win32',
+      desktopExe: fakeExe,
+      findDesktopCount: () => 0,
+      spawnFn: () => { throw new Error('should not spawn in sandbox'); },
+    });
+    assert.equal(r3.skipped, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const desktopMain = fs.readFileSync(path.join(REPO_ROOT, 'desktop', 'main.go'), 'utf8');
+  const desktopWin32 = fs.readFileSync(path.join(REPO_ROOT, 'desktop', 'win32_tray.go'), 'utf8');
+  assert.match(desktopWin32, /RegisterWindowMessageW/, 'win32_tray.go must bind RegisterWindowMessageW');
+  assert.match(desktopMain, /TaskbarCreated/, 'desktop/main.go must listen for TaskbarCreated to recover tray after explorer restart');
+  assert.match(desktopMain, /if\s+!shellNotifyIcon\(nimModify,\s*&nid\)/, 'updateTrayVisual must fallback to nimAdd when nimModify fails');
+});

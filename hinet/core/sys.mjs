@@ -200,6 +200,14 @@ export function findWinHubPid(hubPort = 19091) {
   return Number.isInteger(pid) && pid > 0 ? pid : null;
 }
 
+export function countWinDesktopProcesses() {
+  if (process.platform !== 'win32') return 0;
+  const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', '(Get-Process -Name "HiNetDesktop" -EA SilentlyContinue|Measure-Object).Count'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  if (res.status !== 0) return 0;
+  const count = Number((res.stdout || '').trim());
+  return Number.isInteger(count) && count > 0 ? count : 0;
+}
+
 export function resolveRuntimeDir(sub, envVar, winDefault, wslDefault) {
   const v = process.env[envVar];
   if (v && v.trim()) return path.join(v.trim(), sub);
