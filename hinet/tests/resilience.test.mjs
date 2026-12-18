@@ -17,6 +17,8 @@ import {
   cmdStop,
   decideKernelStartAction,
   getRuntimePaths,
+  inspectKernelPathMismatch,
+  isSafePathsMismatchError,
   probeKernelControlWithRetry,
   readSinglePidFile,
   resolveBinaryPath,
@@ -1200,6 +1202,130 @@ test('Case 11: dry-run isolation, bidirectional TUN check, verified auto-rollbac
     const stopIdx = restoreSec.indexOf('call :STOP_HINET_KERNEL');
     assert.ok(tCheckIdx > 0 && stopIdx > tCheckIdx, 'rescue.cmd must run -t config check BEFORE stopping kernel');
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 用例 12：事故复盘回归（EADDRINUSE 锁释放、Hub 复用、SAFE_PATHS 误收编与精准提示）
+// ============================================================================
+test('Case 12: EADDRINUSE rejects cleanly releasing config.lock, launchKernel reuses live Hub, SAFE_PATHS mismatch skips futile rollback, and adopt detects path mismatch', async () => {
+  const { startHubServer } = await import('../hub-server.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-resil-c12-'));
+  const rt = getRuntimePaths(null, { dataDir: tmpDir });
+  const genOpts = parseGenArgs(['--data-dir', tmpDir, '--platform', 'wsl', '--skip-adapter-probe', '--no-sub']);
+
+  // 12a. startHubServer 撞端口必须正常 reject（绝不触发未捕获 error 跳过 withConfigLock finally）
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
+  const busyPort = blocker.address().port;
+  try {
+    fs.mkdirSync(rt.tmpDir, { recursive: true });
+    fs.mkdirSync(rt.providersDir, { recursive: true });
+    createIsolatedRules(genOpts.rulesFile, {});
+    const lockFile = path.join(rt.tmpDir, 'config.lock');
+    await assert.rejects(
+      () => withConfigLock(rt, async () => {
+        await startHubServer({ host: '127.0.0.1', port: busyPort, rt, genOpts, ctlAddr: '127.0.0.1:39099' });
+      }, { reason: 'c12-eaddrinuse' }),
+      (err) => err?.code === 'EADDRINUSE',
+    );
+    assert.equal(fs.existsSync(lockFile), false, 'config.lock must be released when startHubServer rejects with EADDRINUSE');
+
+    // 12b. isSafePathsMismatchError 与 safeApplyAndReload：遇 HTTP 400 SAFE_PATHS 拒绝时返回 KERNEL_SAFE_PATHS_MISMATCH 且不做二次 PUT
+    assert.equal(isSafePathsMismatchError(400, '{"message":"path is not in SAFE_PATHS"}'), true);
+    assert.equal(isSafePathsMismatchError(500, 'path is not in SAFE_PATHS'), false);
+    assert.equal(isSafePathsMismatchError(400, '{"message":"invalid yaml"}'), false);
+
+    const origRules = fs.readFileSync(genOpts.rulesFile, 'utf8');
+    atomicWriteFileSync(rt.configFile, 'mixed-port: 17890\ntun:\n  enable: false\n');
+    let putCount = 0;
+    let safeErr = null;
+    try {
+      await safeApplyAndReload(genOpts, null, 'c12-safe-paths', {
+        rt,
+        skipDryRun: true,
+        previousRulesContent: origRules,
+        probeApiFn: async (_ctl, _sec, ep, method) => {
+          if (method === 'PUT' && ep.startsWith('/configs')) {
+            putCount += 1;
+            return { ok: false, status: 400, text: async () => '{"message":"config path is not in SAFE_PATHS"}' };
+          }
+          return { ok: true, status: 200, json: async () => ({}) };
+        },
+        probeTcpPortFn: async () => true,
+        sleepFn: async () => {},
+      });
+    } catch (e) {
+      safeErr = e;
+    }
+    assert.ok(safeErr, 'expected safeApplyAndReload to reject on SAFE_PATHS mismatch');
+    assert.equal(safeErr.code, 'KERNEL_SAFE_PATHS_MISMATCH');
+    assert.equal(safeErr.statusCode, 409);
+    assert.equal(safeErr.requiresKernelRestart, true);
+    assert.equal(safeErr.autoRolledBack, true);
+    assert.equal(putCount, 1, 'must NOT issue a futile second PUT /configs?force=true on SAFE_PATHS mismatch');
+    assert.equal(fs.readFileSync(genOpts.rulesFile, 'utf8'), origRules);
+
+    // 12c. inspectKernelPathMismatch 与 cmdStart adopt 路径不匹配检测：默认保留现役核心并告警
+    assert.equal(inspectKernelPathMismatch(rt, 12345).mismatch, true);
+    assert.equal(inspectKernelPathMismatch(rt, 12345).reason, 'missing_meta_file');
+
+    atomicWriteFileSync(rt.metaFile, JSON.stringify({ pid: 99999, configPath: '/legacy/dev/tmp/runtime-config.yaml' }));
+    const mismatchByCfg = inspectKernelPathMismatch(rt, 99999);
+    assert.equal(mismatchByCfg.mismatch, true);
+    assert.equal(mismatchByCfg.reason, 'config_path_mismatch');
+
+    const mismatchByPid = inspectKernelPathMismatch(rt, 88888);
+    assert.equal(mismatchByPid.mismatch, true);
+    assert.equal(mismatchByPid.reason, 'pid_mismatch');
+
+    atomicWriteFileSync(rt.metaFile, JSON.stringify({ pid: 99999, configPath: rt.configFile }));
+    assert.equal(inspectKernelPathMismatch(rt, 99999).mismatch, false);
+
+    // 模拟 adopt 场景：运行中的核心缺少当前目录 meta.json -> 默认不杀核心但返回 pathMismatch + warning
+    fs.rmSync(rt.metaFile, { force: true });
+    const dummyOld = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 10000)'], { stdio: 'ignore' });
+    try {
+      atomicWriteFileSync(rt.pidFile, `${dummyOld.pid}\n`);
+      const adoptRes = await cmdStart(false, true, LINUX_BIN, ['--data-dir', tmpDir, '--no-sub', '--skip-adapter-probe'], rt, busyPort, {
+        probeApiFn: async () => ({ ok: true, status: 200, json: async () => ({ meta: true }) }),
+        probeTcpPortFn: async () => true,
+        probeRetries: 1,
+        probeIntervalMs: 10,
+      });
+      assert.equal(adoptRes.ok, true);
+      assert.equal(adoptRes.adopted, true);
+      assert.equal(adoptRes.pathMismatch, true);
+      assert.equal(adoptRes.pathMismatchReason, 'missing_meta_file');
+      assert.match(adoptRes.warning || '', /SAFE_PATHS/);
+      assert.equal(isPidAlive(dummyOld.pid), true, 'default adopt must preserve running kernel');
+    } finally {
+      try { dummyOld.kill('SIGKILL'); } catch {}
+    }
+
+    // 12d. cmdStart 启动新核心时若目标 hubPort 已有健康 Hub，复用现役 Hub 不崩溃也不留锁
+    const env = makeTestEnv('hinet-resil-c12d-', 28100);
+    let existingHub = null;
+    try {
+      existingHub = await startHubServer({
+        host: '127.0.0.1',
+        port: env.hubPort,
+        rt: env.rt,
+        genOpts: parseGenArgs(env.passThrough),
+        ctlAddr: env.ctlAddr,
+      });
+      const startRes = await cmdStart(false, false, LINUX_BIN, env.passThrough, env.rt, env.hubPort);
+      assert.equal(startRes.ok, true);
+      assert.equal(startRes.adopted, false);
+      assert.equal(startRes.hubReused, true);
+      assert.equal(fs.existsSync(path.join(env.rt.tmpDir, 'config.lock')), false, 'config.lock must not linger after start with live Hub');
+    } finally {
+      if (existingHub) await existingHub.close().catch(() => {});
+      await env.cleanup();
+    }
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

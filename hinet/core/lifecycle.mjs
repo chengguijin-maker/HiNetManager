@@ -100,6 +100,77 @@ export const readSinglePidFile = (filePath) => {
   return Number.isInteger(pid) && pid > 0 ? { pid, alive: isPidAlive(pid) } : null;
 };
 
+function normalizePathForCompare(p) {
+  if (!p) return '';
+  const resolved = path.resolve(String(p));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isSafePathsMismatchError(status, body = '') {
+  const text = String(body || '');
+  return Number(status) === 400 && /safe[_\s-]?paths|path is not safe|not in safe|not allowed/i.test(text);
+}
+
+export function inspectKernelPathMismatch(rt, runningPid = null) {
+  if (!rt?.metaFile) return { mismatch: false, reason: null, meta: null };
+  if (!fs.existsSync(rt.metaFile)) {
+    return {
+      mismatch: true,
+      reason: 'missing_meta_file',
+      expectedConfigPath: rt.configFile || null,
+      actualConfigPath: null,
+      expectedPid: runningPid || null,
+      metaPid: null,
+      meta: null,
+    };
+  }
+  let meta = null;
+  try { meta = JSON.parse(fs.readFileSync(rt.metaFile, 'utf8')); } catch {}
+  if (!meta || typeof meta !== 'object') {
+    return {
+      mismatch: true,
+      reason: 'invalid_meta_file',
+      expectedConfigPath: rt.configFile || null,
+      actualConfigPath: null,
+      expectedPid: runningPid || null,
+      metaPid: null,
+      meta: null,
+    };
+  }
+  const metaPid = Number(meta.pid);
+  if (runningPid && Number.isInteger(metaPid) && metaPid > 0 && metaPid !== Number(runningPid)) {
+    return {
+      mismatch: true,
+      reason: 'pid_mismatch',
+      expectedConfigPath: rt.configFile || null,
+      actualConfigPath: meta.configPath || null,
+      expectedPid: Number(runningPid),
+      metaPid,
+      meta,
+    };
+  }
+  if (rt.configFile && meta.configPath && normalizePathForCompare(meta.configPath) !== normalizePathForCompare(rt.configFile)) {
+    return {
+      mismatch: true,
+      reason: 'config_path_mismatch',
+      expectedConfigPath: rt.configFile,
+      actualConfigPath: meta.configPath,
+      expectedPid: runningPid || null,
+      metaPid: Number.isInteger(metaPid) ? metaPid : null,
+      meta,
+    };
+  }
+  return {
+    mismatch: false,
+    reason: null,
+    expectedConfigPath: rt.configFile || null,
+    actualConfigPath: meta.configPath || null,
+    expectedPid: runningPid || null,
+    metaPid: Number.isInteger(metaPid) ? metaPid : null,
+    meta,
+  };
+}
+
 export function buildSafePaths(rt, genOpts = {}, extra = []) {
   const defaults = getDefaultPaths(rt?.dataDir || genOpts?.dataDir || null);
   return [...new Set([
@@ -618,9 +689,21 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
       const res = await probeApiFn(effectiveCtl, genOpts.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
       if (!res?.ok) {
         const body = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
-        steps.push({ name: 'kernel_hot_reload', ok: false, detail: `HTTP ${res?.status ?? 'unknown'}`, ms: Date.now() - tReload });
-        const err = new Error(`Controller PUT /configs?force=true 失败 (HTTP ${res?.status ?? 'unknown'}): ${body}`);
-        err.code = 'KERNEL_RELOAD_FAILED';
+        const safePathErr = isSafePathsMismatchError(res?.status, body);
+        steps.push({
+          name: 'kernel_hot_reload',
+          ok: false,
+          detail: safePathErr ? 'HTTP 400 (SAFE_PATHS 不匹配，现役核心启动自旧路径)' : `HTTP ${res?.status ?? 'unknown'}`,
+          ms: Date.now() - tReload,
+        });
+        const err = safePathErr
+          ? new Error(`现役 HiNetManager 核心启动自旧路径或缺少 SAFE_PATHS 授权，拒绝热重载 ${rt.configFile}（${body.trim()}）；请重启核心切换到当前目录后再试`)
+          : new Error(`Controller PUT /configs?force=true 失败 (HTTP ${res?.status ?? 'unknown'}): ${body}`);
+        err.code = safePathErr ? 'KERNEL_SAFE_PATHS_MISMATCH' : 'KERNEL_RELOAD_FAILED';
+        if (safePathErr) {
+          err.statusCode = 409;
+          err.requiresKernelRestart = true;
+        }
         throw err;
       }
       steps.push({ name: 'kernel_hot_reload', ok: true, detail: 'PUT /configs?force=true 已接受', ms: Date.now() - tReload });
@@ -643,6 +726,36 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
       steps.push({ name: 'post_apply_verify', ok: true, detail: `本机确定性校验通过 (expectTun=${expectTun})`, ms: Date.now() - tVerify });
     } catch (reloadErr) {
       const tRb = Date.now();
+      if (reloadErr?.code === 'KERNEL_SAFE_PATHS_MISMATCH') {
+        const snapDir = rt?.snapshotsDir ? path.join(rt.snapshotsDir, snap.id) : null;
+        const snapCfg = snapDir ? path.join(snapDir, 'runtime-config.yaml') : null;
+        const snapRules = snapDir ? path.join(snapDir, 'hinet-rules.yaml') : null;
+        const snapShare = snapDir ? path.join(snapDir, 'share-links.txt') : null;
+        try {
+          if (options.previousRulesContent !== null && options.previousRulesContent !== undefined && options.previousRulesContent !== '') {
+            atomicWriteFileSync(rulesFile, options.previousRulesContent);
+          } else if (snapRules && fs.existsSync(snapRules)) {
+            atomicWriteFileSync(rulesFile, fs.readFileSync(snapRules));
+          }
+          if (snapCfg && fs.existsSync(snapCfg)) {
+            atomicWriteFileSync(rt.configFile, fs.readFileSync(snapCfg));
+          }
+          if (rt?.providersDir && snapShare && fs.existsSync(snapShare)) {
+            atomicWriteFileSync(path.join(rt.providersDir, 'share-links.txt'), fs.readFileSync(snapShare));
+          }
+        } catch {}
+        steps.push({
+          name: 'auto_rollback',
+          ok: true,
+          detail: `已恢复磁盘配置 (snapshot:${snap.id})，现役旧核心未受影响但需重启切换目录`,
+          ms: Date.now() - tRb,
+        });
+        reloadErr.autoRolledBack = true;
+        reloadErr.rollbackSource = `disk:snapshot:${snap.id}`;
+        reloadErr.rollbackError = null;
+        reloadErr.steps = steps;
+        throw reloadErr;
+      }
       const rb = await performAutoRollbackInLock({
         rt,
         snapId: snap.id,
@@ -897,8 +1010,12 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
   const sysproxy = rulesCfg ? syncSystemProxyForMode(rulesCfg, genOpts, rt) : { skipped: true, reason: 'no-rules' };
 
   let hubHandle = null;
+  let hubReused = false;
   if (!noHub) {
-    if (foreground) {
+    const hubAlive = await isHubReachable(hubPort);
+    if (hubAlive) {
+      hubReused = true;
+    } else if (foreground) {
       const { startHubServer } = await import('../hub-server.mjs');
       hubHandle = await startHubServer({ host: '127.0.0.1', port: hubPort, rt, genOpts, ctlAddr: effectiveCtl, secret: effectiveSecret });
     } else {
@@ -906,7 +1023,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
     }
     try { ensureDesktopTrayRunning(rt, hubPort); } catch {}
   }
-  return { childPid, verInfo, sysproxy, hubHandle };
+  return { childPid, verInfo, sysproxy, hubHandle, hubReused };
 }
 
 function extractForceFlag(passThrough = []) {
@@ -961,10 +1078,12 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
     throw err;
   }
 
-  if (decision.mode === 'adopt') {
+  const pathCheck = decision.mode === 'adopt' ? inspectKernelPathMismatch(rt, decision.realPid) : { mismatch: false, reason: null };
+
+  if (decision.mode === 'adopt' && !(force && pathCheck.mismatch)) {
     const realPid = decision.realPid;
     fs.mkdirSync(rt.tmpDir, { recursive: true });
-    if (realPid) atomicWriteFileSync(rt.pidFile, `${realPid}\n`);
+    if (realPid && !pathCheck.mismatch) atomicWriteFileSync(rt.pidFile, `${realPid}\n`);
     if (!rt.sandbox && realPid) cleanupOrphanWinHiNetProcesses([realPid], resolveGsudoPath());
 
     let hubHandle = null;
@@ -993,6 +1112,11 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
       webuiUrl: `http://${effectiveCtl}/ui/`,
       hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`,
       hubStarted,
+      ...(pathCheck.mismatch ? {
+        pathMismatch: true,
+        pathMismatchReason: pathCheck.reason,
+        warning: `检测到现役 HiNetManager 核心 (PID=${realPid ?? 'unknown'}) 与当前数据目录不匹配 (${pathCheck.reason})，热重载与模式切换可能因 SAFE_PATHS 限制被拒绝；已按防断网策略保持运行，请在维护窗口执行 --force 重启切换目录。`,
+      } : {}),
     };
     if (foreground) {
       console.log(JSON.stringify(result));
@@ -1006,14 +1130,17 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
   }
 
   const launchResult = await withConfigLock(rt, async () => {
-    if (decision.mode === 'cleanup_stale' && decision.stalePid) {
-      if (options.killPidFn) await options.killPidFn(decision.stalePid);
-      else await stopPidGracefully(decision.stalePid, { platform });
-      await sleepFn(200);
-    }
     ensureSandboxGeoAssets(rt);
     const { summary } = await generateConfig({ ...genOpts, out: targetConfig });
     runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
+    const pidToStop = decision.mode === 'cleanup_stale'
+      ? decision.stalePid
+      : (decision.mode === 'adopt' && force && pathCheck.mismatch ? decision.realPid : null);
+    if (pidToStop) {
+      if (options.killPidFn) await options.killPidFn(pidToStop);
+      else await stopPidGracefully(pidToStop, { platform });
+      await sleepFn(200);
+    }
     const launched = await launchKernel(rt, binPath, targetConfig, genOpts, hubPort, foreground, noHub, {
       lkgReason: 'kernel-start',
       probeApiFn,
@@ -1022,7 +1149,7 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
     return { summary, ...launched };
   }, { reason: 'start' });
 
-  const { childPid, verInfo, sysproxy, hubHandle, summary } = launchResult;
+  const { childPid, verInfo, sysproxy, hubHandle, hubReused, summary } = launchResult;
   const result = {
     ok: true,
     action: 'start',
@@ -1032,6 +1159,7 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
     controller: effectiveCtl,
     webuiUrl: `http://${effectiveCtl}/ui/`,
     hubUrl: noHub ? null : `http://127.0.0.1:${hubPort}/`,
+    ...(hubReused ? { hubReused: true } : {}),
     version: verInfo,
     sysproxy,
     summary,
@@ -1418,6 +1546,11 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   if (winBatch.legacyTasks.length > 0) issues.push(`legacy_tasks:${winBatch.legacyTasks.join(',')}`);
   const extraProcs = rt.sandbox ? 0 : countExtraNonSandboxHinetProcs(winBatch.hinetManagerProcs);
   if (extraProcs > 0) issues.push(`orphan_hinet_processes:${extraProcs}`);
+  const liveKernelPid = !rt.sandbox && pCtl
+    ? (winBatch.hinetManagerProcs.find((p) => p.listeningPorts.includes(ctlPort))?.pid || readSinglePidFile(rt.pidFile)?.pid || null)
+    : null;
+  const kernelPathCheck = (!rt.sandbox && pCtl) ? inspectKernelPathMismatch(rt, liveKernelPid) : { mismatch: false, reason: null };
+  if (kernelPathCheck.mismatch) issues.push(`kernel_path_mismatch:${kernelPathCheck.reason}`);
 
   return {
     ok: issues.length === 0, action: 'doctor', sandbox: rt.sandbox, issues,
@@ -1428,6 +1561,7 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
     ports: { ...(portOffset === 0 ? { 10820: p10820 } : {}), [officePort]: pOffice, [mixedPort]: pMixed, [ctlPort]: pCtl, [hubPort]: pHub },
     adapters: winBatch.adapters, legacyTasks: { residual: winBatch.legacyTasks },
     processCounts: { hinetManager: winBatch.hinetManagerProcs.length, hinetDesktop: winBatch.hinetDesktopCount },
+    kernelPathCheck,
   };
 }
 

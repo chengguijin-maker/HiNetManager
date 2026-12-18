@@ -23,11 +23,14 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+let toastTimer = null;
 function showToast(msg, type = 'info') {
   const t = $('toast');
+  if (toastTimer) clearTimeout(toastTimer);
   t.textContent = msg;
   t.className = `toast ${type}`;
-  setTimeout(() => { t.className = 'toast hidden'; }, 5500);
+  const duration = type === 'err' ? 12000 : 5500;
+  toastTimer = setTimeout(() => { t.className = 'toast hidden'; toastTimer = null; }, duration);
 }
 
 function setDirty(flag) {
@@ -37,7 +40,16 @@ function setDirty(flag) {
 async function api(url, opts = {}) {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const data = await res.json();
-  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    if (data.code) err.code = data.code;
+    if (Array.isArray(data.steps)) err.steps = data.steps;
+    if (data.autoRolledBack !== undefined) err.autoRolledBack = Boolean(data.autoRolledBack);
+    if (data.rollbackSource) err.rollbackSource = data.rollbackSource;
+    if (data.rollbackError) err.rollbackError = data.rollbackError;
+    if (data.requiresKernelRestart) err.requiresKernelRestart = true;
+    throw err;
+  }
   return data;
 }
 
@@ -575,7 +587,16 @@ async function runAction(msg, fn, reloadMode = null) {
     if (msg) showToast(msg, 'info');
     await fn();
     if (reloadMode !== null) loadAll(reloadMode);
-  } catch (e) { showToast(`操作失败: ${e.message}`, 'err'); }
+  } catch (e) {
+    if (Array.isArray(e?.steps) && e.steps.length > 0) renderStepsBar(e.steps);
+    const extra = [];
+    if (e?.requiresKernelRestart) extra.push('需要重启 HiNetManager 核心');
+    if (e?.autoRolledBack === true) extra.push(`已回退 (${e.rollbackSource || 'disk'})`);
+    else if (e?.autoRolledBack === false && e?.rollbackError) extra.push(`自动回退失败: ${e.rollbackError}`);
+    const suffix = extra.length ? ` [${extra.join('；')}]` : '';
+    showToast(`操作失败: ${e.message}${suffix}`, 'err');
+    if (reloadMode !== null) loadAll(false);
+  }
 }
 
 $('btnDryRun').onclick = () => runAction('正在执行两级 Dry-Run 校验...', async () => {

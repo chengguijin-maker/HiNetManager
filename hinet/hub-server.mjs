@@ -385,6 +385,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         ok: false,
         error: err?.message || String(err),
         ...(err?.code ? { code: err.code } : {}),
+        ...(err?.requiresKernelRestart ? { requiresKernelRestart: true } : {}),
         ...(err?.autoRolledBack !== undefined ? { autoRolledBack: Boolean(err.autoRolledBack) } : {}),
         ...(err?.rollbackSource ? { rollbackSource: err.rollbackSource } : {}),
         ...(err?.rollbackError ? { rollbackError: err.rollbackError } : {}),
@@ -393,7 +394,19 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     }
   });
 
-  await new Promise((resolve) => server.listen(port, host, resolve));
+  await new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
   const addr = server.address();
   console.log(`[hub] HiNet 全局中心 Web 控制台已监听 http://${host}:${addr.port}/`);
   return { server, port: addr.port, close: () => new Promise((r) => server.close(() => r())) };
