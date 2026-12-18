@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 
 rem HiNetManager Portable One-Click Launcher (start.cmd)
-rem 调用系统 node.exe 启动全套服务；若系统未安装 Node.js 则自动降级离线拉起核心与托盘
+rem 调用系统 node.exe 启动全套服务；找不到 Node.js 时绝不强杀已运行核心，仅在核心未运行时离线拉起
 
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
@@ -23,7 +23,17 @@ if defined NODE_EXE if exist "%CTL_SCRIPT%" (
   exit /b !errorlevel!
 )
 
-echo [WARN] 未检测到系统 Node.js，切换为纯离线模式启动核心与托盘...
+echo [WARN] 未检测到系统 Node.js，无法启动 19091 管理界面。
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
+if not errorlevel 1 (
+  echo [INFO] 检测到 HiNetManager.exe 已在运行，保持核心不动（绝不执行强制重启恢复）。
+  if exist "%DESKTOP_EXE%" (
+    start "" "%DESKTOP_EXE%" --hub-url http://127.0.0.1:19091/ --minimized
+  )
+  exit /b 0
+)
+
+echo [INFO] 当前未检测到运行中的核心，尝试通过 rescue.cmd --restore 离线拉起核心与托盘...
 if exist "%RESCUE_CMD%" (
   call "%RESCUE_CMD%" --restore
   set "RC=!errorlevel!"

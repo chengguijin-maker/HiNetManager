@@ -189,12 +189,20 @@ if not exist "%LKG_CFG%" (
   exit /b 1
 )
 
+echo [STEP] 先离线校验 last-known-good 配置（校验失败绝不停止现役核心）...
+set "SAFE_PATHS=%SAFE_PATHS%"
+"%HINET_EXE%" -t -d "%CACHE_DIR%" -f "%LKG_CFG%"
+if errorlevel 1 (
+  echo [ERROR] last-known-good 配置校验失败，已中止恢复（未停止现役核心）。
+  echo [HINT] 如当前断网，请执行 "rescue.cmd --native" 退回 Windows 原生双网卡联网。
+  exit /b 1
+)
+
 call :STOP_HINET_KERNEL
 if errorlevel 1 exit /b 1
 
-echo [STEP] 设置 SAFE_PATHS 并离线拉起核心:
+echo [STEP] 配置校验通过，正在离线拉起核心:
 echo        "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
-set "SAFE_PATHS=%SAFE_PATHS%"
 call :LAUNCH_KERNEL
 
 ping -n 3 127.0.0.1 >nul

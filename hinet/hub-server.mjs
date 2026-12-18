@@ -168,6 +168,27 @@ export function createDoctorCache(loader, ttlMs = 60000) {
   return { get, peek, invalidate };
 }
 
+export function readTailLines(filePath, maxLines = 40, maxBytes = 65536) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.size) return [];
+    const readSize = Math.min(stat.size, maxBytes);
+    const startOffset = Math.max(0, stat.size - readSize);
+    const buf = Buffer.allocUnsafe(readSize);
+    const bytesRead = fs.readSync(fd, buf, 0, readSize, startOffset);
+    let txt = buf.subarray(0, bytesRead).toString('utf8');
+    if (startOffset > 0) {
+      const nl = txt.indexOf('\n');
+      if (nl >= 0) txt = txt.slice(nl + 1);
+    }
+    return txt.trim().split(/\r?\n/).filter(Boolean).slice(-maxLines).reverse();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readRuntimeDnsSummary(configFile) {
   try {
     if (!configFile || !fs.existsSync(configFile)) return null;
@@ -287,8 +308,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const active = (conn.connections || []).slice(0, 60).map((c) => ({ id: c.id, host: c.metadata?.host || c.metadata?.destinationIP || '', process: c.metadata?.process || '', network: c.metadata?.network || '', rule: c.rule || '', rulePayload: c.rulePayload || '', chains: c.chains || [], upload: c.upload || 0, download: c.download || 0 }));
       let recentLogs = [];
       if (rt.logFile && fs.existsSync(rt.logFile)) {
-        const txt = fs.readFileSync(rt.logFile, 'utf8');
-        recentLogs = txt.trim().split(/\r?\n/).slice(-40).reverse();
+        recentLogs = readTailLines(rt.logFile, 40, 65536);
       }
       const warningLogs = recentLogs.filter((l) => /level=(warning|error)|ERR|WARN/i.test(l));
       return sendJson(res, 200, { ok: true, uploadTotal: conn.uploadTotal || 0, downloadTotal: conn.downloadTotal || 0, activeCount: (conn.connections || []).length, connections: active, active, recentLogs, warningLogs: warningLogs.slice(0, 20), warningLogsCount: warningLogs.length });

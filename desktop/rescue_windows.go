@@ -212,13 +212,30 @@ func runRescueRestore(exePath, hubUrl string) (string, bool) {
 		return fmt.Sprintf("应急恢复中止：无法读取上次正常配置: %v", err), false
 	}
 
+	_ = os.MkdirAll(paths.WorkDir, 0o755)
+	safePaths := buildRescueSafePaths(paths)
+	launchArgs := buildKernelLaunchArgs(paths)
+
+	// 先对 last-known-good 配置执行 -t 离线校验，校验失败绝不停止现役核心
+	testCmd := exec.Command(paths.KernelExe, append([]string{"-t"}, launchArgs...)...)
+	testCmd.Dir = paths.WorkDir
+	testCmd.Env = append(os.Environ(), "SAFE_PATHS="+safePaths)
+	testCmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: winCreateNoWindow,
+	}
+	if outBytes, testErr := testCmd.CombinedOutput(); testErr != nil {
+		detail := strings.TrimSpace(string(outBytes))
+		if len(detail) > 140 {
+			detail = detail[:140]
+		}
+		return fmt.Sprintf("应急恢复中止：上次正常配置校验失败（未停止现役核心）：%s", detail), false
+	}
+
 	if _, killErr := killHiNetKernelProcess(ep, paths); killErr != nil {
 		return fmt.Sprintf("应急恢复失败：%v", killErr), false
 	}
 
-	_ = os.MkdirAll(paths.WorkDir, 0o755)
-	safePaths := buildRescueSafePaths(paths)
-	launchArgs := buildKernelLaunchArgs(paths)
 	needsElev := configNeedsElevation(string(cfgBytes), ep.Sandbox) && !isWinProcessAdmin()
 
 	if needsElev {

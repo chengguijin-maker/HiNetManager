@@ -171,16 +171,23 @@ export async function withConfigLock(rt, fn, opts = {}) {
     let isStale = false;
     if (info.parsed && Number.isInteger(Number(info.parsed.pid))) {
       const holderPid = Number(info.parsed.pid);
-      const startedMs = info.parsed.startedAt ? Date.parse(info.parsed.startedAt) : NaN;
-      if (!isPidAliveFn(holderPid)) isStale = true;
-      else if (Number.isFinite(startedMs) && (now - startedMs) > staleMs) isStale = true;
+      if (!isPidAliveFn(holderPid)) {
+        isStale = true;
+      } else {
+        // 仅当持有者进程已失去心跳（文件 mtime 超过 staleMs，且非刚创建）才判定为卡死僵锁；
+        // 正常持锁方会定时刷新 mtime，绝不会被活跃并发操作误抢。
+        const lastBeatMs = info.mtimeMs || (info.parsed.startedAt ? Date.parse(info.parsed.startedAt) : NaN);
+        if (Number.isFinite(lastBeatMs) && (now - lastBeatMs) > staleMs) {
+          isStale = true;
+        }
+      }
     } else if (info.mtimeMs > 0 && (now - info.mtimeMs) > Math.min(staleMs, 5000)) {
       isStale = true;
     }
 
     if (isStale) {
       const verify = readLockInfoSafe(lockPath);
-      if (verify.exists && verify.raw === info.raw) {
+      if (verify.exists && verify.raw === info.raw && verify.mtimeMs === info.mtimeMs) {
         try { fs.rmSync(lockPath, { force: true }); } catch {}
       }
       continue;
@@ -197,11 +204,24 @@ export async function withConfigLock(rt, fn, opts = {}) {
     await sleepFn(retryIntervalMs);
   }
 
+  const heartbeatMs = Math.max(10, Math.min(Math.floor(staleMs / 3), 5000));
+  const heartbeatTimer = setInterval(() => {
+    try {
+      const cur = readLockInfoSafe(lockPath);
+      if (cur.exists && cur.parsed?.token === token) {
+        const nowDate = new Date();
+        fs.utimesSync(lockPath, nowDate, nowDate);
+      }
+    } catch {}
+  }, heartbeatMs);
+  heartbeatTimer.unref?.();
+
   const nextHeld = new Set(held || []);
   nextHeld.add(lockPath);
   try {
     return await configLockStorage.run(nextHeld, fn);
   } finally {
+    clearInterval(heartbeatTimer);
     try {
       const cur = readLockInfoSafe(lockPath);
       if (cur.exists && cur.parsed?.token === token) {
@@ -276,8 +296,11 @@ export async function verifyKernelPostApply({
 
     if (mixedPort && !mixedUp) failures.push(`mixedPort(${mixedPort}) TCP 不可连`);
     if (officePort && !officeUp) failures.push(`officePort(${officePort}) TCP 不可连`);
-    if (expectTun && configsData && configsData?.tun?.enable !== true) {
-      failures.push(`预期 TUN 开启但内核返回 tun.enable=${String(configsData?.tun?.enable)}`);
+    if (expectTun !== null && expectTun !== undefined && configsData) {
+      const actualTun = Boolean(configsData?.tun?.enable);
+      if (actualTun !== Boolean(expectTun)) {
+        failures.push(`预期 TUN ${expectTun ? '开启' : '关闭'} 但内核返回 tun.enable=${String(configsData?.tun?.enable)}`);
+      }
     }
 
     if (failures.length === 0) {
@@ -318,6 +341,13 @@ export function saveLastKnownGood(rt, { configFile = null, rulesFile = null, rea
   if (srcRules && fs.existsSync(srcRules)) {
     atomicWriteFileSync(path.join(lkgDir, 'hinet-rules.yaml'), fs.readFileSync(srcRules));
   }
+  const srcShare = rt?.providersDir ? path.join(rt.providersDir, 'share-links.txt') : null;
+  const dstShare = path.join(lkgDir, 'share-links.txt');
+  if (srcShare && fs.existsSync(srcShare)) {
+    atomicWriteFileSync(dstShare, fs.readFileSync(srcShare));
+  } else if (fs.existsSync(dstShare)) {
+    try { fs.rmSync(dstShare, { force: true }); } catch {}
+  }
 
   let resolvedTakeoverMode = takeoverMode;
   if (!resolvedTakeoverMode && srcRules && fs.existsSync(srcRules)) {
@@ -352,15 +382,30 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
 
   fs.mkdirSync(rt.tmpDir, { recursive: true });
   fs.mkdirSync(rt.workDir, { recursive: true });
-  const stage1Path = path.join(rt.tmpDir, `dryrun-stage1-${process.pid}.yaml`);
-  const stage2Path = path.join(rt.tmpDir, `dryrun-stage2-${process.pid}.yaml`);
+  const runNonce = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+  const stage1Path = path.join(rt.tmpDir, `dryrun-stage1-${runNonce}.yaml`);
+  const stage2Path = path.join(rt.tmpDir, `dryrun-stage2-${runNonce}.yaml`);
+  // 预检使用独立临时 providers 目录副本，严禁修改或删除正式 data/providers 下的文件（如 share-links.txt）
+  const dryProvidersDir = path.join(rt.tmpDir, `dryrun-providers-${runNonce}`);
+  fs.mkdirSync(dryProvidersDir, { recursive: true });
+  const liveProvidersDir = genOpts.providersDir || rt.providersDir;
+  if (liveProvidersDir && fs.existsSync(liveProvidersDir)) {
+    try {
+      for (const ent of fs.readdirSync(liveProvidersDir, { withFileTypes: true })) {
+        if (ent.isFile()) {
+          fs.copyFileSync(path.join(liveProvidersDir, ent.name), path.join(dryProvidersDir, ent.name));
+        }
+      }
+    } catch {}
+  }
+  const isolatedGenOpts = { ...genOpts, providersDir: dryProvidersDir, workDir: rt.workDir };
   let summary = null;
   const sandboxApi = {};
   try {
     await step('stage1_generate_and_test', async () => {
-      const gen1 = await generateConfig({ ...genOpts, out: stage1Path });
+      const gen1 = await generateConfig({ ...isolatedGenOpts, out: stage1Path });
       summary = gen1.summary;
-      runOfflineConfigTest(binPath, rt.workDir, stage1Path, rt, genOpts);
+      runOfflineConfigTest(binPath, rt.workDir, stage1Path, rt, isolatedGenOpts);
       return `规则=${summary.ruleCount}, 策略=${summary.policyCount}`;
     });
     if (!sandbox) return { ok: true, stage1: 'passed', stage2: 'skipped', summary, steps };
@@ -368,8 +413,8 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
     const sbOffset = Number(genOpts.portOffset) ? Number(genOpts.portOffset) + 1000 : 12000;
     const sbCtl = applyPortOffset(genOpts.portCtl, sbOffset);
     await step('stage2_sandbox_boot_and_probe', async () => {
-      await generateConfig({ ...genOpts, portOffset: sbOffset, forceDisableTun: true, out: stage2Path });
-      const safePaths = buildSafePaths(rt, genOpts);
+      await generateConfig({ ...isolatedGenOpts, portOffset: sbOffset, forceDisableTun: true, out: stage2Path });
+      const safePaths = buildSafePaths(rt, isolatedGenOpts, [dryProvidersDir]);
       const child = spawn(binPath, ['-d', rt.workDir, '-f', stage2Path], { stdio: 'ignore', windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths } });
       try {
         await waitForReady(sbCtl, genOpts.secret, 12000, { checkUi: false });
@@ -393,6 +438,7 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
     return { ok: true, stage1: 'passed', stage2: 'passed', sandboxApi, summary, steps };
   } finally {
     for (const f of [stage1Path, stage2Path]) if (fs.existsSync(f)) try { fs.rmSync(f, { force: true }); } catch {}
+    if (fs.existsSync(dryProvidersDir)) try { fs.rmSync(dryProvidersDir, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -452,13 +498,18 @@ function syncSystemProxyForMode(rulesCfg, genOpts, rt) {
 }
 
 async function performAutoRollbackInLock({
-  rt, snapId, rulesFile, previousRulesContent, effectiveCtl, secret, probeApiFn,
+  rt, snapId, rulesFile, previousRulesContent, effectiveCtl, secret,
+  mixedPort = null, officePort = null, genOpts = {},
+  probeApiFn, probeTcpPortFn = probeTcpPort, sleepFn = sleep,
+  verifyFn = verifyKernelPostApply, verifyTimeoutMs = 5000, verifyRetryIntervalMs = 200,
 }) {
   const lkgCfg = rt?.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'runtime-config.yaml') : null;
   const lkgRules = rt?.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'hinet-rules.yaml') : null;
+  const lkgShare = rt?.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'share-links.txt') : null;
   const snapDir = snapId && rt?.snapshotsDir ? path.join(rt.snapshotsDir, snapId) : null;
   const snapCfg = snapDir ? path.join(snapDir, 'runtime-config.yaml') : null;
   const snapRules = snapDir ? path.join(snapDir, 'hinet-rules.yaml') : null;
+  const snapShare = snapDir ? path.join(snapDir, 'share-links.txt') : null;
 
   let rollbackSource = 'none';
   let fallbackCfgPath = null;
@@ -482,6 +533,11 @@ async function performAutoRollbackInLock({
       atomicWriteFileSync(rulesFile, fs.readFileSync(snapRules));
       rulesRestored = true;
     }
+    if (rt?.providersDir) {
+      const dstShare = path.join(rt.providersDir, 'share-links.txt');
+      const srcShare = rollbackSource === 'last-known-good' ? lkgShare : snapShare;
+      if (srcShare && fs.existsSync(srcShare)) atomicWriteFileSync(dstShare, fs.readFileSync(srcShare));
+    }
   } catch {}
 
   if (!fallbackCfgPath) {
@@ -500,6 +556,22 @@ async function performAutoRollbackInLock({
         rollbackError: `回退 PUT /configs?force=true 失败 (HTTP ${rbRes?.status ?? 'unknown'}): ${body}`,
       };
     }
+
+    // 回退后必须再次执行本机确定性校验，确认代理端口与 TUN 状态真恢复才报告 autoRolledBack: true
+    const rbMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
+    await verifyFn({
+      ctlAddr: effectiveCtl,
+      secret,
+      mixedPort: mixedPort ?? rbMeta.mixedPort,
+      officePort: officePort ?? rbMeta.officePort,
+      expectTun: Boolean(rbMeta.tunEnable) && !rt?.sandbox && !genOpts?.forceDisableTun,
+      rt,
+      timeoutMs: verifyTimeoutMs,
+      retryIntervalMs: verifyRetryIntervalMs,
+      probeApiFn,
+      probeTcpPortFn,
+      sleepFn,
+    });
     return { autoRolledBack: true, rollbackSource, rulesRestored, rollbackError: null };
   } catch (rbErr) {
     return {
@@ -578,12 +650,20 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
         previousRulesContent: options.previousRulesContent ?? null,
         effectiveCtl,
         secret: genOpts.secret,
+        mixedPort: effectiveMixed,
+        officePort: effectiveOffice,
+        genOpts,
         probeApiFn,
+        probeTcpPortFn,
+        sleepFn,
+        verifyFn: options.rollbackVerifyFn || options.verifyFn || verifyKernelPostApply,
+        verifyTimeoutMs: options.verifyTimeoutMs ?? 5000,
+        verifyRetryIntervalMs: options.verifyRetryIntervalMs ?? 200,
       });
       steps.push({
         name: 'auto_rollback',
         ok: rb.autoRolledBack,
-        detail: rb.autoRolledBack ? `已自动回退 (${rb.rollbackSource})` : (rb.rollbackError || '回退失败'),
+        detail: rb.autoRolledBack ? `已自动回退并复验通过 (${rb.rollbackSource})` : (rb.rollbackError || '回退失败'),
         ms: Date.now() - tRb,
       });
       reloadErr.autoRolledBack = rb.autoRolledBack;
@@ -593,6 +673,8 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
       throw reloadErr;
     }
 
+    const sysproxy = syncSystemProxyForMode(rulesCfg, genOpts, rt);
+
     const tLkg = Date.now();
     const lkg = saveLastKnownGood(rt, {
       configFile: rt.configFile,
@@ -601,8 +683,6 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
       takeoverMode: rulesCfg.takeover_mode,
     });
     steps.push({ name: 'last_known_good_saved', ok: lkg.saved, detail: lkg.dir || 'skipped', ms: Date.now() - tLkg });
-
-    const sysproxy = syncSystemProxyForMode(rulesCfg, genOpts, rt);
     const pidState = readSinglePidFile(rt.pidFile);
     return {
       ok: true,
@@ -1093,26 +1173,52 @@ export async function cmdRollback({
       try { kernelApiReachable = Boolean((await probeApiFn(effectiveCtl, genOpts.secret, '/version', 'GET', null, 2000))?.ok); } catch {}
     }
 
-    // 分支 a：核心活着且控制接口可达且未指定 --offline -> 在线恢复规则并热加载
+    // 分支 a：核心活着且控制接口可达且未指定 --offline -> 先校验快照再覆盖正式规则并热加载
     if (!offline && kernelApiReachable) {
       const readableRules = resolveRulesFile(rulesFile);
       const prevRaw = readableRules && fs.existsSync(readableRules) ? fs.readFileSync(readableRules, 'utf8') : '';
+      const dstShare = rt.providersDir ? path.join(rt.providersDir, 'share-links.txt') : null;
+      const prevShare = dstShare && fs.existsSync(dstShare) ? fs.readFileSync(dstShare) : null;
       const snaps = listSnapshots(rt);
       if (snapshotId || snaps.length > 0) {
-        const restored = restoreSnapshotFiles(rt, snapshotId, rulesFile);
-        const rel = await safeApplyAndReload(
-          { ...genOpts, rulesFile },
-          explicitBin,
-          `rollback:${restored.restoredId}`,
-          {
-            rt,
-            sandbox: sandbox !== undefined ? sandbox : !rt.sandbox,
-            previousRulesContent: prevRaw,
-            probeApiFn,
-            probeTcpPortFn,
-          },
-        );
-        return { ok: true, action: 'rollback', mode: 'online', ...restored, ...rel };
+        const targetId = snapshotId || snaps[0]?.id;
+        if (!targetId) throw new Error('没有可用的历史快照');
+        const snapDir = path.join(rt.snapshotsDir, targetId);
+        if (!fs.existsSync(snapDir)) throw new Error(`未找到快照: ${targetId}`);
+        const snapRules = path.join(snapDir, 'hinet-rules.yaml');
+        if (!fs.existsSync(snapRules)) throw new Error(`快照缺少规则文件: ${snapRules}`);
+
+        // 先在未改动正式 rulesFile 前完成 YAML 校验与预检，失败绝不污染现役磁盘配置
+        loadRulesFile(snapRules);
+        const binPath = resolveBinaryPath(explicitBin);
+        await runDryRun({ ...genOpts, rulesFile: snapRules }, binPath, rt, { sandbox: sandbox !== undefined ? sandbox : !rt.sandbox });
+
+        const restored = restoreSnapshotFiles(rt, targetId, rulesFile);
+        try {
+          const rel = await safeApplyAndReload(
+            { ...genOpts, rulesFile },
+            explicitBin,
+            `rollback:${restored.restoredId}`,
+            {
+              rt,
+              skipDryRun: true,
+              sandbox: sandbox !== undefined ? sandbox : !rt.sandbox,
+              previousRulesContent: prevRaw,
+              probeApiFn,
+              probeTcpPortFn,
+            },
+          );
+          return { ok: true, action: 'rollback', mode: 'online', ...restored, ...rel };
+        } catch (err) {
+          if (err?.autoRolledBack === undefined) {
+            if (prevRaw) atomicWriteFileSync(rulesFile, prevRaw);
+            if (dstShare) {
+              if (prevShare !== null) atomicWriteFileSync(dstShare, prevShare);
+              else if (fs.existsSync(dstShare)) fs.rmSync(dstShare, { force: true });
+            }
+          }
+          throw err;
+        }
       }
 
       const lkgCfg = rt.lastKnownGoodDir ? path.join(rt.lastKnownGoodDir, 'runtime-config.yaml') : null;
@@ -1120,6 +1226,8 @@ export async function cmdRollback({
       if (!lkgCfg || !fs.existsSync(lkgCfg)) {
         throw new Error('没有可用的历史快照或 last-known-good 配置');
       }
+      const binPath = resolveBinaryPath(explicitBin);
+      runOfflineConfigTest(binPath, rt.workDir, lkgCfg, rt, genOpts);
       if (lkgRules && fs.existsSync(lkgRules)) atomicWriteFileSync(rulesFile, fs.readFileSync(lkgRules));
       atomicWriteFileSync(rt.configFile, fs.readFileSync(lkgCfg));
       const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
@@ -1139,7 +1247,7 @@ export async function cmdRollback({
       return { ok: true, action: 'rollback', mode: 'online', source: 'last-known-good', reloaded: true, verified: true };
     }
 
-    // 分支 b：核心已死或接口不可达或指定 --offline -> 离线拉起（绝不调用 generateConfig）
+    // 分支 b：核心已死或接口不可达或指定 --offline -> 先离线 -t 校验再停现役核心与写配置
     let srcConfig = null;
     let srcRules = null;
     let srcShare = null;
@@ -1154,6 +1262,7 @@ export async function cmdRollback({
     } else {
       srcConfig = path.join(rt.lastKnownGoodDir, 'runtime-config.yaml');
       srcRules = path.join(rt.lastKnownGoodDir, 'hinet-rules.yaml');
+      srcShare = path.join(rt.lastKnownGoodDir, 'share-links.txt');
       source = 'last-known-good';
     }
 
@@ -1165,15 +1274,9 @@ export async function cmdRollback({
 
     const binPath = resolveBinaryPath(explicitBin);
     ensureSandboxGeoAssets(rt);
-    atomicWriteFileSync(rt.configFile, fs.readFileSync(srcConfig));
-    if (srcRules && fs.existsSync(srcRules)) {
-      atomicWriteFileSync(rulesFile, fs.readFileSync(srcRules));
-    }
-    if (snapshotId && rt.providersDir) {
-      const dstShare = path.join(rt.providersDir, 'share-links.txt');
-      if (srcShare && fs.existsSync(srcShare)) atomicWriteFileSync(dstShare, fs.readFileSync(srcShare));
-      else if (fs.existsSync(dstShare)) fs.rmSync(dstShare, { force: true });
-    }
+    // 先校验待恢复配置有效，校验失败绝不停止当前运行的核心，也不覆写磁盘配置
+    runOfflineConfigTest(binPath, rt.workDir, srcConfig, rt, genOpts);
+    const cfgMeta = parseOfflineConfigMeta(srcConfig, genOpts);
 
     const pidState = readSinglePidFile(rt.pidFile);
     if (pidState?.alive) {
@@ -1181,8 +1284,15 @@ export async function cmdRollback({
       await sleep(200);
     }
 
-    runOfflineConfigTest(binPath, rt.workDir, rt.configFile, rt, genOpts);
-    const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
+    atomicWriteFileSync(rt.configFile, fs.readFileSync(srcConfig));
+    if (srcRules && fs.existsSync(srcRules)) {
+      atomicWriteFileSync(rulesFile, fs.readFileSync(srcRules));
+    }
+    if (rt.providersDir) {
+      const dstShare = path.join(rt.providersDir, 'share-links.txt');
+      if (srcShare && fs.existsSync(srcShare)) atomicWriteFileSync(dstShare, fs.readFileSync(srcShare));
+      else if (snapshotId && fs.existsSync(dstShare)) fs.rmSync(dstShare, { force: true });
+    }
     const { childPid, verInfo, sysproxy } = await launchKernel(
       rt,
       binPath,
@@ -1321,7 +1431,7 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   };
 }
 
-export async function cmdUpdateRules(explicitBin = null, passThrough = [], rt = getRuntimePaths()) {
+export async function cmdUpdateRules(explicitBin = null, passThrough = [], rt = getRuntimePaths(), { execFileFn = execFileAsync } = {}) {
   return withConfigLock(rt, async () => {
     const targets = [
       ['gfw.mrs', path.join(rt.rulesDir, 'gfw.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/gfw.mrs'],
@@ -1331,18 +1441,32 @@ export async function cmdUpdateRules(explicitBin = null, passThrough = [], rt = 
       ['geoip.metadb', path.join(rt.workDir, 'geoip.metadb'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb'],
       ['geoip.dat', path.join(rt.workDir, 'geoip.dat'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'],
     ];
-    const results = await Promise.all(targets.map(async ([name, dest, url]) => {
+    const staged = await Promise.all(targets.map(async ([name, dest, url]) => {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`;
-      const r = await execFileAsync('curl', ['-fsSL', '-4', '--max-time', '25', url, '-o', tmp], { timeout: 30000 });
+      const r = await execFileFn('curl', ['-fsSL', '-4', '--max-time', '25', url, '-o', tmp], { timeout: 30000 });
       if (r.ok && fs.existsSync(tmp) && fs.statSync(tmp).size > 0) {
-        fs.renameSync(tmp, dest);
-        return { name, ok: true, path: dest, size: fs.statSync(dest).size };
+        return { name, dest, tmp, ok: true, size: fs.statSync(tmp).size };
       }
       if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
-      return { name, ok: false, path: dest, error: r.stderr || `exit=${r.code}` };
+      return { name, dest, tmp: null, ok: false, error: r.stderr || `exit=${r.code}` };
     }));
-    const allOk = results.every((r) => r.ok);
+    const allOk = staged.every((r) => r.ok);
+    const results = [];
+    if (allOk) {
+      // 全部文件下载校验通过后再统一切换，杜绝新旧规则库混杂
+      for (const item of staged) {
+        fs.renameSync(item.tmp, item.dest);
+        results.push({ name: item.name, ok: true, path: item.dest, size: item.size });
+      }
+    } else {
+      for (const item of staged) {
+        if (item.tmp && fs.existsSync(item.tmp)) {
+          try { fs.rmSync(item.tmp, { force: true }); } catch {}
+        }
+        results.push({ name: item.name, ok: item.ok, path: item.dest, ...(item.ok ? { size: item.size, committed: false } : { error: item.error }) });
+      }
+    }
     const st = await cmdStatus(passThrough, null, rt);
     const reloadRes = (st.running && allOk) ? await safeApplyAndReload(parseGenArgs(passThrough), explicitBin, 'update-rules', { rt }) : null;
     return { ok: allOk, action: 'update-rules', results, reloaded: Boolean(reloadRes?.reloaded), pid: reloadRes?.pid ?? st.pid };

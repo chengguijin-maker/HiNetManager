@@ -400,18 +400,32 @@ test('Case 3: withConfigLock serializes concurrent writes, re-enters safely, hea
     assert.equal(acquiredAfterDead, true);
     assert.equal(fs.existsSync(lockPath), false);
 
-    // 3c. 活跃进程但锁超期（超过 staleMs）自动清理接管
+    // 3c. 活跃进程但锁失去心跳超期（mtime 超过 staleMs）自动清理接管
     fs.writeFileSync(lockPath, JSON.stringify({
       pid: process.pid,
       startedAt: new Date(Date.now() - 120_000).toISOString(),
       reason: 'hung-holder',
       token: 'stale-timeout-token',
     }), 'utf8');
+    const oldTime = new Date(Date.now() - 120_000);
+    fs.utimesSync(lockPath, oldTime, oldTime);
     let acquiredAfterStale = false;
     await withConfigLock(rt, async () => {
       acquiredAfterStale = true;
     }, { reason: 'heal-stale', staleMs: 1000, retryIntervalMs: 10, timeoutMs: 2000 });
     assert.equal(acquiredAfterStale, true);
+
+    // 3c-2. 活跃持有者执行时间超过 staleMs 时，依靠心跳续期绝不被抢锁（maxActive === 1）
+    let active = 0;
+    let maxActive = 0;
+    const longHold = () => withConfigLock(rt, async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await sleep(110);
+      active -= 1;
+    }, { staleMs: 35, retryIntervalMs: 8, timeoutMs: 3000, reason: 'long-op' });
+    await Promise.all([longHold(), longHold()]);
+    assert.equal(maxActive, 1, 'active lock holder with heartbeat must never be preempted');
 
     // 3d. 活跃未超期锁 -> 超时抛 CONFIG_LOCK_TIMEOUT
     fs.writeFileSync(lockPath, JSON.stringify({
@@ -1034,8 +1048,158 @@ test('Case 10: generated config uses relative paths under dataDir and survives m
     assert.equal(txt.replace(/\r\n/g, '').includes('\n'), false, 'start.cmd must not contain bare LF');
     assert.ok(txt.includes('where node.exe'), 'start.cmd must locate system node.exe');
     assert.equal(txt.includes('%BIN_DIR%\\node.exe'), false, 'start.cmd must not require bundled bin\\node.exe');
-    assert.ok(txt.includes('--restore'), 'start.cmd must fall back to rescue.cmd --restore when node is absent');
+    assert.ok(txt.includes('HiNetManager.exe'), 'start.cmd must check running HiNetManager.exe before offline fallback');
+    assert.ok(txt.includes('--restore'), 'start.cmd must fall back to rescue.cmd --restore only when kernel is not running');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 用例 11：第二轮审查 5 大异常场景 + 3 项优化红绿回归
+// ============================================================================
+test('Case 11: dry-run isolation, bidirectional TUN check, verified auto-rollback, safe rollback, atomic rule update, and tail log reader', async () => {
+  const { runDryRun, createSnapshot, cmdUpdateRules } = await import('../core/lifecycle.mjs');
+  const { readTailLines } = await import('../hub-server.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-resil-c11-'));
+  const rt = getRuntimePaths(null, { dataDir: tmpDir });
+  const genOpts = parseGenArgs(['--data-dir', tmpDir, '--platform', 'wsl', '--skip-adapter-probe', '--no-sub']);
+
+  try {
+    fs.mkdirSync(rt.providersDir, { recursive: true });
+    fs.mkdirSync(rt.rulesDir, { recursive: true });
+    fs.mkdirSync(rt.tmpDir, { recursive: true });
+
+    // 11a. dry-run 失败不得删除正式 share-links.txt
+    createIsolatedRules(genOpts.rulesFile, { share_links: [] });
+    const liveShare = path.join(rt.providersDir, 'share-links.txt');
+    fs.writeFileSync(liveShare, 'ss://preserved-fixture\n', 'utf8');
+    await assert.rejects(
+      () => runDryRun(genOpts, '/usr/bin/false', rt, { sandbox: false }),
+      /校验失败/,
+    );
+    assert.equal(fs.existsSync(liveShare), true, 'dry-run must never delete live share-links.txt');
+    assert.equal(fs.readFileSync(liveShare, 'utf8'), 'ss://preserved-fixture\n');
+
+    // 11b. TUN 双向校验：预期关闭(expectTun=false)但内核仍返回 tun.enable=true 必须判定失败
+    const tunOnApi = async (_ctl, _sec, ep) => {
+      if (ep === '/version') return { ok: true, status: 200, json: async () => ({ meta: true }) };
+      if (ep === '/configs') return { ok: true, status: 200, json: async () => ({ tun: { enable: true } }) };
+      return { ok: true, status: 204 };
+    };
+    await assert.rejects(
+      () => verifyKernelPostApply({
+        ctlAddr: '127.0.0.1:39099',
+        mixedPort: 37899,
+        officePort: 37829,
+        expectTun: false,
+        rt,
+        timeoutMs: 30,
+        retryIntervalMs: 10,
+        probeApiFn: tunOnApi,
+        probeTcpPortFn: async () => true,
+        sleepFn: async () => {},
+      }),
+      /预期 TUN 关闭/,
+    );
+
+    // 11c. 自动回退后复验：PUT 返回 204 但回退后代理端口仍不可连 -> autoRolledBack 必须为 false
+    atomicWriteFileSync(rt.configFile, 'mixed-port: 17890\ntun:\n  enable: false\n');
+    saveLastKnownGood(rt, { configFile: rt.configFile, rulesFile: genOpts.rulesFile, reason: 'c11-seed' });
+    assert.equal(fs.existsSync(path.join(rt.lastKnownGoodDir, 'share-links.txt')), true, 'saveLastKnownGood must preserve share-links.txt');
+
+    let caughtRb = null;
+    try {
+      await safeApplyAndReload(genOpts, null, 'c11-fail-rb', {
+        rt,
+        skipDryRun: true,
+        expectTun: false,
+        probeApiFn: async (_ctl, _sec, ep) => ({ ok: true, status: 200, json: async () => ({ tun: { enable: false } }) }),
+        probeTcpPortFn: async () => false, // 主应用与回退后端口都不可连
+        verifyTimeoutMs: 25,
+        verifyRetryIntervalMs: 10,
+        sleepFn: async () => {},
+      });
+    } catch (e) {
+      caughtRb = e;
+    }
+    assert.ok(caughtRb, 'expected safeApplyAndReload to fail');
+    assert.equal(caughtRb.autoRolledBack, false, 'autoRolledBack must be false when post-rollback verification fails');
+    assert.match(caughtRb.rollbackError || '', /TCP 不可连/);
+
+    // 11d. 损坏快照在线回滚失败：原正式 hinet-rules.yaml 与 share-links.txt 完好无损
+    const origRulesText = fs.readFileSync(genOpts.rulesFile, 'utf8');
+    const badSnap = createSnapshot(rt, genOpts.rulesFile, 'corrupt-snap', 'bad: [\n');
+    await assert.rejects(
+      () => cmdRollback({
+        rt,
+        snapshotId: badSnap.id,
+        genOpts,
+        explicitBin: '/usr/bin/false',
+        probeApiFn: async () => ({ ok: true, status: 200 }),
+      }),
+    );
+    assert.equal(fs.readFileSync(genOpts.rulesFile, 'utf8'), origRulesText, 'failed rollback must preserve live rules');
+    assert.equal(fs.readFileSync(liveShare, 'utf8'), 'ss://preserved-fixture\n');
+
+    // 11e. 离线回滚先 -t 校验再停核心：坏配置时绝不杀现役进程
+    const dummyProc = spawn(process.execPath, ['-e', 'setInterval(()=>{}, 10000)'], { stdio: 'ignore' });
+    try {
+      atomicWriteFileSync(rt.pidFile, `${dummyProc.pid}\n`);
+      const badCfgSnap = createSnapshot(rt, genOpts.rulesFile, 'bad-offline-cfg');
+      atomicWriteFileSync(path.join(rt.snapshotsDir, badCfgSnap.id, 'runtime-config.yaml'), 'not valid: [yaml\n');
+      await assert.rejects(
+        () => cmdRollback({
+          rt,
+          snapshotId: badCfgSnap.id,
+          offline: true,
+          genOpts,
+          explicitBin: LINUX_BIN,
+        }),
+        /校验失败/,
+      );
+      assert.equal(isPidAlive(dummyProc.pid), true, 'offline rollback must NOT kill running kernel before -t passes');
+    } finally {
+      try { dummyProc.kill('SIGKILL'); } catch {}
+    }
+
+    // 11f. cmdUpdateRules 原子整组切换：部分下载失败时旧规则库全部保持不变且无 .tmp 残留
+    const gfwFile = path.join(rt.rulesDir, 'gfw.mrs');
+    const cnIpFile = rt.cnIpFile;
+    fs.writeFileSync(gfwFile, 'OLD-GFW', 'utf8');
+    fs.writeFileSync(cnIpFile, 'OLD-CNIP', 'utf8');
+    const partialRes = await cmdUpdateRules(null, ['--data-dir', tmpDir], rt, {
+      execFileFn: async (_cmd, args) => {
+        const outIdx = args.indexOf('-o');
+        const outPath = args[outIdx + 1];
+        if (outPath.includes('cn-ip.mrs')) return { ok: false, code: 28, stderr: 'timeout' };
+        fs.writeFileSync(outPath, 'NEW-PARTIAL', 'utf8');
+        return { ok: true, code: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(partialRes.ok, false);
+    assert.equal(fs.readFileSync(gfwFile, 'utf8'), 'OLD-GFW', 'partial failure must not overwrite any old rule file');
+    assert.equal(fs.readFileSync(cnIpFile, 'utf8'), 'OLD-CNIP');
+    assert.deepEqual(fs.readdirSync(rt.rulesDir).filter((f) => f.includes('.tmp-')), []);
+
+    // 11g. readTailLines 只读尾部固定字节并正确返回最后 N 行
+    const bigLog = path.join(tmpDir, 'big.log');
+    const lines = Array.from({ length: 2500 }, (_, i) => `line-${String(i + 1).padStart(4, '0')} ${'x'.repeat(80)}`);
+    fs.writeFileSync(bigLog, `${lines.join('\n')}\n`, 'utf8');
+    const tail = readTailLines(bigLog, 40, 65536);
+    assert.equal(tail.length, 40);
+    assert.ok(tail[0].startsWith('line-2500 '), `unexpected newest line: ${tail[0]}`);
+    assert.ok(tail[39].startsWith('line-2461 '), `unexpected 40th line: ${tail[39]}`);
+
+    // 11h. rescue.cmd 静态检查：:DO_RESTORE 必须先执行 -t 校验再 call :STOP_HINET_KERNEL
+    const rescueTxt = fs.readFileSync(path.join(REPO_ROOT, 'hinet', 'rescue.cmd'), 'utf8');
+    const restoreIdx = rescueTxt.indexOf('\r\n:DO_RESTORE\r\n');
+    const nativeIdx = rescueTxt.indexOf('\r\n:DO_NATIVE\r\n', restoreIdx);
+    const restoreSec = rescueTxt.slice(restoreIdx, nativeIdx);
+    const tCheckIdx = restoreSec.indexOf('-t -d');
+    const stopIdx = restoreSec.indexOf('call :STOP_HINET_KERNEL');
+    assert.ok(tCheckIdx > 0 && stopIdx > tCheckIdx, 'rescue.cmd must run -t config check BEFORE stopping kernel');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
