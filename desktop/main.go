@@ -26,11 +26,12 @@ import (
 const windowTitle = "HiNetManager 全局网络中心"
 
 type overviewResp struct {
-	Ok           bool   `json:"ok"`
-	Sandbox      bool   `json:"sandbox"`
-	TakeoverMode string `json:"takeover_mode"`
-	ProfileMode  string `json:"profile_mode"`
-	Status       struct {
+	Ok              bool   `json:"ok"`
+	Sandbox         bool   `json:"sandbox"`
+	TakeoverMode    string `json:"takeover_mode"`
+	ProfileMode     string `json:"profile_mode"`
+	KernelReachable *bool  `json:"kernelReachable"`
+	Status          struct {
 		Running  bool   `json:"running"`
 		WebuiUrl string `json:"webuiUrl"`
 	} `json:"status"`
@@ -77,44 +78,53 @@ func defaultUserDataDir(hubUrl string) string {
 	return resolveUserDataDir(exePath, hubUrl, os.Getenv)
 }
 
-func fetchOverview(hubUrl string) (*overviewResp, error) {
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(hubUrl + "api/overview")
+func fetchHubStatusOnce(client *http.Client, hubUrl, apiPath string) (*overviewResp, int, error) {
+	resp, err := client.Get(hubUrl + apiPath)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
 	var ov overviewResp
 	if err := json.Unmarshal(body, &ov); err != nil {
-		return nil, err
+		return nil, resp.StatusCode, err
 	}
-	return &ov, nil
+	return &ov, resp.StatusCode, nil
+}
+
+// fetchOverview 优先走轻量 /api/status（只查 /version 与 PID，不聚合全部代理/规则），
+// 兼容旧版 Hub 时回退 /api/overview。
+func fetchOverview(hubUrl string) (*overviewResp, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	ov, status, err := fetchHubStatusOnce(client, hubUrl, "api/status")
+	if err == nil {
+		return ov, nil
+	}
+	if status == http.StatusNotFound {
+		ov2, _, err2 := fetchHubStatusOnce(client, hubUrl, "api/overview")
+		return ov2, err2
+	}
+	return nil, err
 }
 
 func probeEndpoints(hubUrl, kernelVersionURL string) (*overviewResp, error, bool) {
 	var (
-		wg       sync.WaitGroup
 		ov       *overviewResp
 		ovErr    error
 		kernelOk bool
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		ov, ovErr = fetchOverview(hubUrl)
-	}()
-	go func() {
-		defer wg.Done()
+	ov, ovErr = fetchOverview(hubUrl)
+	if ovErr == nil && ov != nil && ov.KernelReachable != nil {
+		kernelOk = *ov.KernelReachable
+	} else {
 		kernelOk = probeKernelVersion(kernelVersionURL, kernelProbeTimeout)
-	}()
-	wg.Wait()
+	}
 	return ov, ovErr, kernelOk
 }
 
@@ -272,8 +282,11 @@ func runSelfTest(hubUrl, userDataDir, selfTestOut string) {
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	clsName, _ := syscall.UTF16PtrFromString("HiNetDesktopSelfTest_" + shortHash(hubUrl))
 	wc := wndClassExW{
-		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
-		LpfnWndProc:   syscall.NewCallback(func(hwnd uintptr, m uint32, wp, lp uintptr) uintptr { r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(m), wp, lp); return r }),
+		CbSize: uint32(unsafe.Sizeof(wndClassExW{})),
+		LpfnWndProc: syscall.NewCallback(func(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
+			r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(m), wp, lp)
+			return r
+		}),
 		HInstance:     hInst,
 		LpszClassName: clsName,
 	}

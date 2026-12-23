@@ -671,6 +671,12 @@ test('v4.0: /api/schema, non-blocking /api/overview (<100ms), /api/doctor, PUT /
     assert.equal(schemaRes.schema.tunStacks.length, 3);
     assert.equal(schemaRes.schema.ruleLayers.length, 6);
 
+    const st = await (await fetch(`${base}/api/status`)).json();
+    assert.equal(st.ok, true);
+    assert.equal(st.kernelReachable, true);
+    assert.equal(st.status.webuiUrl, `http://127.0.0.1:${kPort}/ui/`);
+    assert.equal(st.kernel.proxies, undefined, '/api/status must stay lightweight without proxies payload');
+
     const t0 = Date.now();
     const ov = await (await fetch(`${base}/api/overview`)).json();
     const elapsed = Date.now() - t0;
@@ -1017,5 +1023,78 @@ test('elevated launch command avoids -Wait blocking Hub startup and ensureDeskto
   const desktopWin32 = fs.readFileSync(path.join(REPO_ROOT, 'desktop', 'win32_tray.go'), 'utf8');
   assert.match(desktopWin32, /RegisterWindowMessageW/, 'win32_tray.go must bind RegisterWindowMessageW');
   assert.match(desktopMain, /TaskbarCreated/, 'desktop/main.go must listen for TaskbarCreated to recover tray after explorer restart');
+  assert.ok(desktopMain.includes('api/status'), 'desktop tray must poll lightweight /api/status instead of full /api/overview');
+  assert.ok(desktopMain.includes('api/overview'), 'desktop tray must fall back to /api/overview for older hubs');
   assert.match(desktopMain, /if\s+!shellNotifyIcon\(nimModify,\s*&nid\)/, 'updateTrayVisual must fallback to nimAdd when nimModify fails');
+});
+
+test('degraded single-NIC is fail-closed: office DNS REFUSED and office egress REJECT', async () => {
+  const rulesPath = path.join(REPO_ROOT, 'hinet', 'hinet-rules.yaml');
+  const facts = { officeIf: '办公', publicIf: 'NET', officeDns: [], degradedSingleNic: true };
+  const gen = await generateConfig({
+    ...parseGenArgs(['--no-sub', '--platform', 'windows', '--skip-adapter-probe', '--rules', rulesPath]),
+    facts,
+  });
+  const cfg = gen.cfg;
+  assert.equal(gen.summary.officeFailClosed, true);
+  assert.deepEqual(cfg.dns['nameserver-policy']['+.hisense.com'], ['rcode://refused']);
+  assert.deepEqual(cfg.dns['nameserver-policy']['+.feishu.cn'], ['rcode://refused']);
+  assert.notEqual(cfg.dns['nameserver-policy']['+.hisense.com'][0], `223.5.5.5#NET`);
+  assert.equal(cfg.proxies.find((p) => p.name === '🏢 办公内网').type, 'reject');
+  const officeExit = cfg['proxy-groups'].find((g) => g.name === '🏢 办公出口');
+  assert.deepEqual(officeExit.proxies, ['🏢 办公内网']);
+
+  const rulesCfg = loadRulesFile(rulesPath);
+  const sim = simulateTraffic(rulesCfg, facts, { target: 'hisense.feishu.cn' });
+  assert.equal(sim.outboundGroup, 'REJECT');
+  assert.equal(sim.dnsUpstream, 'rcode://refused');
+  assert.equal(sim.effectiveInterface, 'none');
+  const lanSim = simulateTraffic(rulesCfg, facts, { target: 'www.google.com', inPort: 10820 });
+  assert.equal(lanSim.outboundGroup, 'REJECT');
+});
+
+test('listen_host overrides allow_lan wildcard binding for proxy and listeners', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-listen-'));
+  try {
+    const rulesPath = path.join(tmpDir, 'rules.yaml');
+    fs.writeFileSync(rulesPath, `
+allow_lan: true
+listen_host: 127.0.0.1
+app_listeners:
+  - name: test-hook
+    port: 18888
+    listen_host: 127.0.0.2
+    target: "🏢 办公内网"
+`, 'utf8');
+    const gen = await generateConfig({
+      ...parseGenArgs(['--no-sub', '--platform', 'windows', '--skip-adapter-probe', '--rules', rulesPath]),
+      facts: { officeIf: '办公', publicIf: 'NET', officeDns: ['10.10.2.1'] },
+    });
+    assert.equal(gen.cfg['allow-lan'], true);
+    assert.equal(gen.cfg['bind-address'], '127.0.0.1');
+    assert.ok(gen.cfg.listeners.every((l) => l.name === 'test-hook' ? l.listen === '127.0.0.2' : l.listen === '127.0.0.1'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('rotateLogIfNeeded rotates oversized log and keeps N backups', async () => {
+  const { rotateLogIfNeeded } = await import('../core/lifecycle.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hinet-logrot-'));
+  try {
+    const logFile = path.join(tmpDir, 'kernel.log');
+    fs.writeFileSync(logFile, 'x'.repeat(200));
+    assert.equal(rotateLogIfNeeded(logFile, { maxBytes: 100, keep: 2 }), true);
+    assert.equal(fs.existsSync(logFile), false);
+    assert.equal(fs.existsSync(`${logFile}.1`), true);
+    fs.writeFileSync(logFile, 'y'.repeat(50));
+    assert.equal(rotateLogIfNeeded(logFile, { maxBytes: 100, keep: 2 }), false);
+    fs.writeFileSync(logFile, 'z'.repeat(200));
+    assert.equal(rotateLogIfNeeded(logFile, { maxBytes: 100, keep: 2 }), true);
+    assert.equal(fs.existsSync(`${logFile}.1`), true);
+    assert.equal(fs.existsSync(`${logFile}.2`), true);
+    assert.equal(fs.existsSync(`${logFile}.3`), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

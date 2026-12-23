@@ -434,6 +434,22 @@ export function saveLastKnownGood(rt, { configFile = null, rulesFile = null, rea
   return { saved: true, dir: lkgDir, meta };
 }
 
+export function rotateLogIfNeeded(filePath, { maxBytes = 5 * 1024 * 1024, keep = 3, fsImpl = fs } = {}) {
+  try {
+    if (!filePath || !fsImpl.existsSync(filePath)) return false;
+    const size = fsImpl.statSync(filePath).size;
+    if (!Number.isFinite(size) || size < maxBytes) return false;
+    for (let i = keep; i >= 1; i -= 1) {
+      const src = i === 1 ? filePath : `${filePath}.${i - 1}`;
+      const dst = `${filePath}.${i}`;
+      if (!fsImpl.existsSync(src)) continue;
+      if (fsImpl.existsSync(dst)) fsImpl.rmSync(dst, { force: true });
+      fsImpl.renameSync(src, dst);
+    }
+    return true;
+  } catch { return false; }
+}
+
 function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts = {}) {
   const safePaths = buildSafePaths(rt || { workDir }, genOpts, [workDir]);
   const res = spawnSync(binPath, ['-t', '-d', workDir, '-f', configPath], {
@@ -452,13 +468,15 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
   };
 
   fs.mkdirSync(rt.tmpDir, { recursive: true });
-  fs.mkdirSync(rt.workDir, { recursive: true });
   const runNonce = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-  const stage1Path = path.join(rt.tmpDir, `dryrun-stage1-${runNonce}.yaml`);
-  const stage2Path = path.join(rt.tmpDir, `dryrun-stage2-${runNonce}.yaml`);
-  // 预检使用独立临时 providers 目录副本，严禁修改或删除正式 data/providers 下的文件（如 share-links.txt）
-  const dryProvidersDir = path.join(rt.tmpDir, `dryrun-providers-${runNonce}`);
+  // 每次预检使用完全独立的工作根：配置、providers、rules、geo、cache 均不触碰正式 data 目录
+  const dryWorkDir = path.join(rt.tmpDir, `dryrun-work-${runNonce}`);
+  const dryRulesDir = path.join(dryWorkDir, 'rules');
+  const dryProvidersDir = path.join(dryWorkDir, 'providers');
+  fs.mkdirSync(dryRulesDir, { recursive: true });
   fs.mkdirSync(dryProvidersDir, { recursive: true });
+  const stage1Path = path.join(dryWorkDir, 'stage1.yaml');
+  const stage2Path = path.join(dryWorkDir, 'stage2.yaml');
   const liveProvidersDir = genOpts.providersDir || rt.providersDir;
   if (liveProvidersDir && fs.existsSync(liveProvidersDir)) {
     try {
@@ -469,14 +487,27 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
       }
     } catch {}
   }
-  const isolatedGenOpts = { ...genOpts, providersDir: dryProvidersDir, workDir: rt.workDir };
+  const liveRulesDir = genOpts.rulesDir || rt.rulesDir;
+  if (liveRulesDir && fs.existsSync(liveRulesDir)) {
+    try {
+      for (const ent of fs.readdirSync(liveRulesDir, { withFileTypes: true })) {
+        if (ent.isFile()) fs.copyFileSync(path.join(liveRulesDir, ent.name), path.join(dryRulesDir, ent.name));
+      }
+    } catch {}
+  }
+  for (const geoFile of [rt.geoipMetadbFile, rt.geoipDatFile]) {
+    try { if (geoFile && fs.existsSync(geoFile)) fs.copyFileSync(geoFile, path.join(dryWorkDir, path.basename(geoFile))); } catch {}
+  }
+  if (genOpts.cnIpFile && fs.existsSync(genOpts.cnIpFile)) { try { fs.copyFileSync(genOpts.cnIpFile, path.join(dryRulesDir, path.basename(genOpts.cnIpFile))); } catch {} }
+  if (genOpts.cnDomainFile && fs.existsSync(genOpts.cnDomainFile)) { try { fs.copyFileSync(genOpts.cnDomainFile, path.join(dryRulesDir, path.basename(genOpts.cnDomainFile))); } catch {} }
+  const isolatedGenOpts = { ...genOpts, providersDir: dryProvidersDir, rulesDir: dryRulesDir, uiDir: '', workDir: dryWorkDir };
   let summary = null;
   const sandboxApi = {};
   try {
     await step('stage1_generate_and_test', async () => {
       const gen1 = await generateConfig({ ...isolatedGenOpts, out: stage1Path });
       summary = gen1.summary;
-      runOfflineConfigTest(binPath, rt.workDir, stage1Path, rt, isolatedGenOpts);
+      runOfflineConfigTest(binPath, dryWorkDir, stage1Path, rt, isolatedGenOpts);
       return `规则=${summary.ruleCount}, 策略=${summary.policyCount}`;
     });
     if (!sandbox) return { ok: true, stage1: 'passed', stage2: 'skipped', summary, steps };
@@ -485,8 +516,8 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
     const sbCtl = applyPortOffset(genOpts.portCtl, sbOffset);
     await step('stage2_sandbox_boot_and_probe', async () => {
       await generateConfig({ ...isolatedGenOpts, portOffset: sbOffset, forceDisableTun: true, out: stage2Path });
-      const safePaths = buildSafePaths(rt, isolatedGenOpts, [dryProvidersDir]);
-      const child = spawn(binPath, ['-d', rt.workDir, '-f', stage2Path], { stdio: 'ignore', windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths } });
+      const safePaths = buildSafePaths(rt, isolatedGenOpts, [dryWorkDir, dryProvidersDir, dryRulesDir]);
+      const child = spawn(binPath, ['-d', dryWorkDir, '-f', stage2Path], { stdio: 'ignore', windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths } });
       try {
         await waitForReady(sbCtl, genOpts.secret, 12000, { checkUi: false });
         for (const ep of ['/version', '/proxies', '/providers/proxies', '/providers/rules']) {
@@ -508,8 +539,7 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
     });
     return { ok: true, stage1: 'passed', stage2: 'passed', sandboxApi, summary, steps };
   } finally {
-    for (const f of [stage1Path, stage2Path]) if (fs.existsSync(f)) try { fs.rmSync(f, { force: true }); } catch {}
-    if (fs.existsSync(dryProvidersDir)) try { fs.rmSync(dryProvidersDir, { recursive: true, force: true }); } catch {}
+    if (fs.existsSync(dryWorkDir)) try { fs.rmSync(dryWorkDir, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -849,6 +879,7 @@ export function cmdSpawnDetached(specPath) {
   }
   const args = Array.isArray(spec.args) ? spec.args : ['-d', spec.workDir, '-f', spec.configPath];
   fs.mkdirSync(path.dirname(spec.logFile), { recursive: true });
+  rotateLogIfNeeded(spec.logFile);
   const outFd = fs.openSync(spec.logFile, 'a');
   const child = spawn(spec.binPath, args, {
     detached: true,
@@ -966,6 +997,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
     while (Date.now() < dl && !childPid) { childPid = findWinHiNetPid(Number(String(effectiveCtl).split(':')[1]) || 19090); if (!childPid) await sleep(250); }
     if (fs.existsSync(specPath)) try { fs.rmSync(specPath, { force: true }); } catch {}
   } else {
+    rotateLogIfNeeded(rt.logFile);
     const outFd = fs.openSync(rt.logFile, 'a');
     const c = spawn(binPath, ['-d', rt.workDir, '-f', configPath], { detached: !foreground, stdio: ['ignore', outFd, outFd], windowsHide: true, env });
     if (!foreground) c.unref();

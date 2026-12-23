@@ -379,10 +379,13 @@ func TestSandboxKillIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("prod_kills_by_image_name", func(t *testing.T) {
-		args, ok := buildTaskkillArgs(false, 0)
-		if !ok || !reflect.DeepEqual(args, []string{"/IM", "HiNetManager.exe", "/F"}) {
-			t.Fatalf("buildTaskkillArgs(prod, 0) = (%v, %v)", args, ok)
+	t.Run("prod_only_kills_exact_pid_never_by_image_name", func(t *testing.T) {
+		if args, ok := buildTaskkillArgs(false, 0); ok || len(args) != 0 {
+			t.Fatalf("buildTaskkillArgs(prod, 0) must refuse image-name kill: (%v, %v)", args, ok)
+		}
+		args, ok := buildTaskkillArgs(false, 24680)
+		if !ok || !reflect.DeepEqual(args, []string{"/PID", "24680", "/F"}) {
+			t.Fatalf("buildTaskkillArgs(prod, 24680) = (%v, %v)", args, ok)
 		}
 	})
 

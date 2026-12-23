@@ -396,15 +396,12 @@ func parseSinglePositivePid(raw string) int {
 }
 
 // buildTaskkillArgs 构造终止核心进程的 taskkill 参数。
-// 沙箱模式严禁使用 /IM 全杀，仅在精确命中沙箱 PID 时返回 /PID <pid> /F。
-func buildTaskkillArgs(sandbox bool, pid int) ([]string, bool) {
-	if sandbox {
-		if pid <= 0 {
-			return nil, false
-		}
-		return []string{"/PID", strconv.Itoa(pid), "/F"}, true
+// 正式与沙箱实例均只允许按精确 PID 终止，绝不使用 /IM 按进程名批量终止，避免误杀其他同名实例。
+func buildTaskkillArgs(_ bool, pid int) ([]string, bool) {
+	if pid <= 0 {
+		return nil, false
 	}
-	return []string{"/IM", "HiNetManager.exe", "/F"}, true
+	return []string{"/PID", strconv.Itoa(pid), "/F"}, true
 }
 
 // configNeedsElevation 检查 runtime-config.yaml 顶层 tun 块是否开启 enable: true。

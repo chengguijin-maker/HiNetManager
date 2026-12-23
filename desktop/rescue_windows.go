@@ -114,7 +114,11 @@ func killHiNetKernelProcess(ep KernelEndpoint, paths RescuePaths) (bool, error) 
 	if !isKernelProcessRunning() {
 		return false, nil
 	}
-	args, _ := buildTaskkillArgs(false, 0)
+	pid := findSandboxKernelPid(ep.ControlPort, paths.WorkDir)
+	args, ok := buildTaskkillArgs(false, pid)
+	if !ok {
+		return false, fmt.Errorf("无法定位正式 HiNetManager 核心 PID，已拒绝按进程名批量终止；请检查 19090 控制端口或 pid 文件后重试")
+	}
 	_, code, _ := runHiddenCommand(6*time.Second, "taskkill.exe", args...)
 	if code == 0 || !isKernelProcessRunning() {
 		return true, nil

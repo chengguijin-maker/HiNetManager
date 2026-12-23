@@ -59,7 +59,7 @@ function sanitizeRulesForClient(cfg) {
 
 export function mergeEditableRules(existingRaw, patch) {
   const next = structuredClone(existingRaw || {});
-  for (const k of ['takeover_mode', 'profile_mode', 'block_quic_on_proxy', 'allow_lan', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
+  for (const k of ['takeover_mode', 'profile_mode', 'block_quic_on_proxy', 'allow_lan', 'listen_host', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
   for (const k of ['custom', 'dns', 'sniffer', 'tun']) {
@@ -208,6 +208,15 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
   const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
   const offset = Number(genOpts.portOffset) || 0;
   const doctorCache = createDoctorCache(() => cmdDoctor(null, [], rt, { portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
+  const overviewCache = createDoctorCache(async () => {
+    const [ver, proxies, pProv, rProv] = await Promise.all([
+      fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null),
+      fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 800).catch(() => null),
+      fetchKernel(ctlAddr, secret, '/providers/proxies', 'GET', null, 800).catch(() => null),
+      fetchKernel(ctlAddr, secret, '/providers/rules', 'GET', null, 800).catch(() => null),
+    ]);
+    return { ver, proxies, pProv, rProv, fetchedAt: Date.now() };
+  }, 1500);
   const runApply = async (patch, reason) => withConfigLock(rt, async () => {
     const existedBefore = fs.existsSync(rulesFile);
     const readablePath = resolveRulesFile(rulesFile);
@@ -221,6 +230,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         previousRulesContent: prevRawText,
       });
       doctorCache.invalidate();
+      overviewCache.invalidate();
       return res;
     } catch (err) {
       if (err?.autoRolledBack === undefined) {
@@ -241,15 +251,26 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const snap = doctorCache.peek();
       return sendJson(res, 200, { ok: true, doctor, cached: !fresh && snapBefore.cached && snapBefore.updatedAt === snap.updatedAt, updatedAt: snap.updatedAt, durationMs: snap.durationMs || (Date.now() - t0) });
     },
+    'GET /api/status': async (_req, res) => {
+      const rulesCfg = loadRulesFile(rulesFile);
+      const pidState = readSinglePidFile(rt.pidFile);
+      const ver = await fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null);
+      const kernelReachable = Boolean(ver);
+      const snap = doctorCache.peek();
+      return sendJson(res, 200, {
+        ok: true, sandbox: rt.sandbox, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
+        kernelReachable,
+        doctorSummary: { ok: snap.doctor ? snap.doctor.ok : null, pending: snap.pending, updatedAt: snap.updatedAt, durationMs: snap.durationMs, issues: snap.doctor?.issues || [] },
+        status: { running: Boolean(pidState?.alive || kernelReachable), pid: pidState?.alive ? pidState.pid : null, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}` },
+        kernel: { version: ver },
+      });
+    },
     'GET /api/overview': async (_req, res) => {
       const rulesCfg = loadRulesFile(rulesFile);
       const pidState = readSinglePidFile(rt.pidFile);
-      const [ver, proxies, pProv, rProv] = await Promise.all([
-        fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null),
-        fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 800).catch(() => null),
-        fetchKernel(ctlAddr, secret, '/providers/proxies', 'GET', null, 800).catch(() => null),
-        fetchKernel(ctlAddr, secret, '/providers/rules', 'GET', null, 800).catch(() => null),
-      ]);
+      const snapData = await overviewCache.get(false).catch(() => ({}));
+      const { ver = null, proxies = null, pProv = null, rProv = null } = snapData || {};
       const snap = doctorCache.peek();
       return sendJson(res, 200, {
         ok: true, sandbox: rt.sandbox, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
@@ -325,6 +346,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         sandbox: !rt.sandbox,
       });
       doctorCache.invalidate();
+      overviewCache.invalidate();
       return sendJson(res, 200, rel);
     },
     'POST /api/providers/refresh': async (req, res) => {
@@ -337,6 +359,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         catch (err) { results.push({ id: pid, ok: false, error: err?.message || String(err) }); }
       }
       doctorCache.invalidate();
+      overviewCache.invalidate();
       return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
     },
     'POST /api/proxies/delay': async (req, res) => {
