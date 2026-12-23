@@ -452,11 +452,28 @@ export function rotateLogIfNeeded(filePath, { maxBytes = 5 * 1024 * 1024, keep =
 
 function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts = {}) {
   const safePaths = buildSafePaths(rt || { workDir }, genOpts, [workDir]);
-  const res = spawnSync(binPath, ['-t', '-d', workDir, '-f', configPath], {
-    encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, SAFE_PATHS: safePaths },
+  return new Promise((resolve, reject) => {
+    let stdout = '', stderr = '', settled = false, timer = null;
+    const finish = (err, code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) return reject(err);
+      if (code !== 0) return reject(new Error(`HiNetManager -t 校验失败 (exit=${code}):\n${stdout}\n${stderr}`.trim()));
+      resolve(stdout.trim());
+    };
+    const child = spawn(binPath, ['-t', '-d', workDir, '-f', configPath], {
+      windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => finish(null, code));
+    timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      finish(new Error(`HiNetManager -t 校验超时 (30000ms)`));
+    }, 30000);
   });
-  if (res.status !== 0) throw new Error(`HiNetManager -t 校验失败 (exit=${res.status}):\n${res.stdout || ''}\n${res.stderr || ''}`.trim());
-  return (res.stdout || '').trim();
 }
 
 export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
@@ -507,7 +524,7 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
     await step('stage1_generate_and_test', async () => {
       const gen1 = await generateConfig({ ...isolatedGenOpts, out: stage1Path });
       summary = gen1.summary;
-      runOfflineConfigTest(binPath, dryWorkDir, stage1Path, rt, isolatedGenOpts);
+      await runOfflineConfigTest(binPath, dryWorkDir, stage1Path, rt, isolatedGenOpts);
       return `规则=${summary.ruleCount}, 策略=${summary.policyCount}`;
     });
     if (!sandbox) return { ok: true, stage1: 'passed', stage2: 'skipped', summary, steps };
@@ -1164,7 +1181,7 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
   const launchResult = await withConfigLock(rt, async () => {
     ensureSandboxGeoAssets(rt);
     const { summary } = await generateConfig({ ...genOpts, out: targetConfig });
-    runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
+    await runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
     const pidToStop = decision.mode === 'cleanup_stale'
       ? decision.stalePid
       : (decision.mode === 'adopt' && force && pathCheck.mismatch ? decision.realPid : null);
@@ -1387,7 +1404,7 @@ export async function cmdRollback({
         throw new Error('没有可用的历史快照或 last-known-good 配置');
       }
       const binPath = resolveBinaryPath(explicitBin);
-      runOfflineConfigTest(binPath, rt.workDir, lkgCfg, rt, genOpts);
+      await runOfflineConfigTest(binPath, rt.workDir, lkgCfg, rt, genOpts);
       if (lkgRules && fs.existsSync(lkgRules)) atomicWriteFileSync(rulesFile, fs.readFileSync(lkgRules));
       atomicWriteFileSync(rt.configFile, fs.readFileSync(lkgCfg));
       const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
@@ -1435,7 +1452,7 @@ export async function cmdRollback({
     const binPath = resolveBinaryPath(explicitBin);
     ensureSandboxGeoAssets(rt);
     // 先校验待恢复配置有效，校验失败绝不停止当前运行的核心，也不覆写磁盘配置
-    runOfflineConfigTest(binPath, rt.workDir, srcConfig, rt, genOpts);
+    await runOfflineConfigTest(binPath, rt.workDir, srcConfig, rt, genOpts);
     const cfgMeta = parseOfflineConfigMeta(srcConfig, genOpts);
 
     const pidState = readSinglePidFile(rt.pidFile);

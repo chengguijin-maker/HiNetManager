@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -224,16 +224,60 @@ export function loadRulesFile(rulesPath) {
   };
 }
 
-function probeWindowsUpAdapters() {
+const UP_ADAPTER_PS = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name";
+const ADAPTER_PROBE_TTL_MS = 10000;
+let adapterProbeCache = { at: 0, value: null };
+
+function getWindowsPowershellExe() {
   const psExe = process.platform === 'win32' ? 'powershell' : '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
   if (process.platform !== 'win32' && !fs.existsSync(psExe)) return null;
-  const res = spawnSync(psExe, ['-NoProfile', '-InputFormat', 'None', '-Command', "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name"], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
-  if (res.status !== 0) return null;
-  const names = (res.stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  return psExe;
+}
+
+function parseUpAdapters(stdout, status) {
+  if (status !== 0) return null;
+  const names = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   return names.length > 0 ? names : null;
 }
 
+function probeWindowsUpAdapters() {
+  const psExe = getWindowsPowershellExe();
+  if (!psExe) return null;
+  const res = spawnSync(psExe, ['-NoProfile', '-InputFormat', 'None', '-Command', UP_ADAPTER_PS], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
+  return parseUpAdapters(res.stdout, res.status);
+}
+
+// 异步探测并缓存 Windows 在线网卡，避免 Hub 请求处理路径同步阻塞 powershell（最长 6 秒）。
+export async function probeWindowsUpAdaptersAsync() {
+  const now = Date.now();
+  if (now - adapterProbeCache.at < ADAPTER_PROBE_TTL_MS) return adapterProbeCache.value;
+  const psExe = getWindowsPowershellExe();
+  if (!psExe) return null;
+  const value = await new Promise((resolve) => {
+    let finished = false;
+    const done = (v) => { if (!finished) { finished = true; resolve(v); } };
+    try {
+      const child = execFile(psExe, ['-NoProfile', '-InputFormat', 'None', '-Command', UP_ADAPTER_PS], { encoding: 'utf8', windowsHide: true, timeout: 6000 }, (err, stdout) => {
+        done(err ? null : parseUpAdapters(stdout, 0));
+      });
+      child.on('error', () => done(null));
+    } catch { done(null); }
+    setTimeout(() => done(null), 6500).unref?.();
+  });
+  adapterProbeCache = { at: Date.now(), value };
+  return value;
+}
+
 export function loadNetworkFacts(opts, defaults = getDefaultPaths(opts?.dataDir || null)) {
+  return buildNetworkFacts(opts, defaults, opts.platform === 'windows' && !opts.skipAdapterProbe ? probeWindowsUpAdapters() : undefined);
+}
+
+export async function loadNetworkFactsAsync(opts, defaults = getDefaultPaths(opts?.dataDir || null)) {
+  const up = opts.platform === 'windows' && !opts.skipAdapterProbe ? await probeWindowsUpAdaptersAsync() : undefined;
+  return buildNetworkFacts(opts, defaults, up);
+}
+
+function buildNetworkFacts(opts, defaults = getDefaultPaths(opts?.dataDir || null), upAdapters = undefined) {
   const legacyTmp = process.env.DEV_TMP?.trim() || '';
   const candidates = [
     opts.netConfig,
@@ -256,7 +300,7 @@ export function loadNetworkFacts(opts, defaults = getDefaultPaths(opts?.dataDir 
 
   let degradedSingleNic = false;
   if (opts.platform === 'windows' && !opts.skipAdapterProbe) {
-    const up = probeWindowsUpAdapters();
+    const up = upAdapters === undefined ? probeWindowsUpAdapters() : upAdapters;
     if (up && !up.some((a) => a.toLowerCase() === officeIf.toLowerCase())) {
       degradedSingleNic = true;
       officeDns = [];
@@ -573,7 +617,7 @@ export async function generateConfig(opts) {
   const defaults = getDefaultPaths(opts.dataDir || null);
   const configBaseDir = opts.workDir || opts.dataDir || defaults.dataDir;
   const rulesCfg = loadRulesFile(opts.rulesFile);
-  const facts = opts.facts || loadNetworkFacts(opts, defaults);
+  const facts = opts.facts || await loadNetworkFactsAsync(opts, defaults);
   const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir);
   const hasProviders = Object.keys(proxyProviders).length > 0;
   const ing = buildIngressSection(opts, rulesCfg);

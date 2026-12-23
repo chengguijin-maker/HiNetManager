@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import YAML from 'yaml';
 import { HINET_SCHEMA } from './schema.mjs';
 import { applyPortOffset, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
@@ -150,6 +151,37 @@ export function mergeEditableRules(existingRaw, patch) {
   return next;
 }
 
+function runDoctorInWorker({ rt, portOffset = 0, skipSysProxy = false }) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let worker;
+    let timer = null;
+    const finish = (err, value) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try { worker?.terminate(); } catch {}
+      if (err) reject(err); else resolve(value);
+    };
+    try {
+      worker = new Worker(new URL('./core/doctor-worker.mjs', import.meta.url), {
+        workerData: {
+          sandbox: Boolean(rt?.sandbox),
+          sandboxDir: rt?.sandboxDir || null,
+          dataDir: rt?.dataDir || null,
+          portOffset: Number(portOffset) || 0,
+          skipSysProxy: Boolean(skipSysProxy),
+        },
+      });
+    } catch (err) { return reject(err); }
+    worker.once('message', (m) => (m?.ok ? finish(null, m.result) : finish(new Error(m?.error || 'doctor worker failed'))));
+    worker.once('error', (err) => finish(err));
+    worker.once('exit', (code) => { if (!done && code !== 0) finish(new Error(`doctor worker exited with code ${code}`)); });
+    timer = setTimeout(() => finish(new Error('doctor worker timeout after 120s')), 120000);
+    timer.unref?.();
+  });
+}
+
 export function createDoctorCache(loader, ttlMs = 60000) {
   let cachedValue = null, cachedAt = 0, durationMs = 0, inFlight = null;
   async function get(fresh = false) {
@@ -207,7 +239,7 @@ function readRuntimeDnsSummary(configFile) {
 export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = getRuntimePaths(), genOpts = parseGenArgs([]), rulesFile: explicitRulesFile = null, ctlAddr = '127.0.0.1:19090', secret = '' } = {}) {
   const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
   const offset = Number(genOpts.portOffset) || 0;
-  const doctorCache = createDoctorCache(() => cmdDoctor(null, [], rt, { portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
+  const doctorCache = createDoctorCache(() => runDoctorInWorker({ rt, portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
   const overviewCache = createDoctorCache(async () => {
     const [ver, proxies, pProv, rProv] = await Promise.all([
       fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null),
