@@ -103,16 +103,22 @@ export function parseResidentialProxyString(raw: string): ParsedProxyString | nu
     }
   }
 
-  // user:pass@host:port
-  if (text.includes('@')) {
-    const [authPart, hostPart] = text.split('@');
-    const [host, portStr] = hostPart.split(':');
-    const port = Number(portStr);
-    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-    const colonIdx = authPart.indexOf(':');
-    const username = colonIdx >= 0 ? authPart.slice(0, colonIdx) : authPart;
-    const password = colonIdx >= 0 ? authPart.slice(colonIdx + 1) : '';
-    return { server: host.trim(), port, username: username.trim(), password: password.trim() };
+  // user:pass@host:port（仅当最后一个 @ 后严格匹配 host:port 时识别，避免密码含 @ 误判 host:port:user:pass）
+  const lastAt = text.lastIndexOf('@');
+  if (lastAt > 0) {
+    const authPart = text.slice(0, lastAt);
+    const hostPart = text.slice(lastAt + 1);
+    const hostMatch = hostPart.match(/^([^:@\s]+):(\d{1,5})$/);
+    if (hostMatch) {
+      const host = hostMatch[1].trim();
+      const port = Number(hostMatch[2]);
+      if (host && Number.isInteger(port) && port >= 1 && port <= 65535) {
+        const colonIdx = authPart.indexOf(':');
+        const username = colonIdx >= 0 ? authPart.slice(0, colonIdx) : authPart;
+        const password = colonIdx >= 0 ? authPart.slice(colonIdx + 1) : '';
+        return { server: host, port, username: username.trim(), password: password.trim() };
+      }
+    }
   }
 
   // host:port:user:pass 或 host:port

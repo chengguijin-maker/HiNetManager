@@ -53,8 +53,12 @@ export function validateRustRegex(pattern: string): string | null {
   if (/\$[1-9][a-zA-Z0-9_]/.test(p)) {
     return '替换反向引用后紧跟字母/数字时请使用 ${1}x 格式而非 $1x';
   }
+  // Rust regex 支持 (?i) / (?m) / (?s) / (?x) / (?U) / (?-i) 及 (?i:...) 内联标志，JS RegExp 不原生支持，校验前归一化
+  const jsCompatible = p
+    .replace(/\(\?[imsxU-]+\)/g, '')
+    .replace(/\(\?[imsxU-]+:/g, '(?:');
   try {
-    new RegExp(p);
+    new RegExp(jsCompatible);
   } catch (err) {
     return `正则表达式语法错误: ${err instanceof Error ? err.message : String(err)}`;
   }

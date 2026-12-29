@@ -23,6 +23,8 @@ const LOOPBACK_RULES = ['DOMAIN,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,loc
 
 export const VALID_ENGINES = ['mihomo', 'concord'];
 export const VALID_HOMEPORT_PROTOCOLS = ['socks5', 'http'];
+export const VALID_CHAINED_PROTOCOLS = ['mixed', 'socks', 'http'];
+export const VALID_CHAINED_LANDING_TYPES = ['ss', 'socks5', 'http'];
 export const HOMEPORT_PROXY_NAME = '🏠 静态住宅出口';
 export const HOMEPORT_JUMP_GROUP = '🪜 住宅前置跳板';
 export const DEFAULT_HOMEPORT_GROUPS = ['claude', 'risk', 'captcha', 'pay', 'google', 'ipcheck'];
@@ -135,6 +137,84 @@ export function normalizeHomeportConfig(raw) {
     block_anthropic_ipv6: hp.block_anthropic_ipv6 !== undefined ? Boolean(hp.block_anthropic_ipv6) : true,
     force_doh: hp.force_doh !== undefined ? Boolean(hp.force_doh) : true,
   };
+}
+
+export function normalizeChainedListeners(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  return rawList.map((raw, idx) => {
+    const item = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const id = String(item.id || `chain-${idx + 1}`).trim() || `chain-${idx + 1}`;
+    const enabled = item.enabled !== false;
+    const name = String(item.name || `${id}-${item.port || idx + 1}`).trim();
+    const port = Number(item.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`chained_listeners[${id}] 无效 port: ${item.port}`);
+    }
+    const protocol = String(item.protocol || 'mixed').trim().toLowerCase() || 'mixed';
+    if (!VALID_CHAINED_PROTOCOLS.includes(protocol)) {
+      throw new Error(`chained_listeners[${id}] 无效 protocol: ${item.protocol}（仅支持 mixed | socks | http）`);
+    }
+    // 安全默认：链式专口默认严格绑定本机回环 127.0.0.1，绝不随 allow_lan 暴露到 0.0.0.0
+    const listenHost = String(item.listen_host || '127.0.0.1').trim() || '127.0.0.1';
+    const proxyName = String(item.proxy_name || '').trim();
+    if (!proxyName) throw new Error(`chained_listeners[${id}] 缺少 proxy_name`);
+    const transitSelectGroup = String(item.transit_select_group || `🪜 住宅中转-${id}`).trim();
+    const transitFallbackGroup = String(item.transit_fallback_group || `🛡️ 中转故障转移-${id}`).trim();
+    const transits = Array.isArray(item.transits)
+      ? item.transits.map((t, tidx) => {
+          const obj = t && typeof t === 'object' ? t : {};
+          const tName = String(obj.name || `🪜 中转-${id}-${tidx + 1}`).trim();
+          const tFilter = String(obj.filter || '').trim();
+          const tExclude = String(obj.exclude_filter || '').trim();
+          if (tFilter) validateRustRegex(tFilter, `chained_listeners[${id}].transits[${tidx}].filter`);
+          if (tExclude) validateRustRegex(tExclude, `chained_listeners[${id}].transits[${tidx}].exclude_filter`);
+          return {
+            name: tName,
+            type: String(obj.type || 'fallback').trim().toLowerCase() || 'fallback',
+            filter: tFilter,
+            exclude_filter: tExclude,
+          };
+        })
+      : [];
+    const rawLanding = item.landing && typeof item.landing === 'object' && !Array.isArray(item.landing) ? item.landing : {};
+    const lType = String(rawLanding.type || 'ss').trim().toLowerCase();
+    if (!VALID_CHAINED_LANDING_TYPES.includes(lType)) {
+      throw new Error(`chained_listeners[${id}] 无效 landing.type: ${rawLanding.type}（仅支持 ss | socks5 | http）`);
+    }
+    const lPort = Number(rawLanding.port);
+    if (enabled && (!Number.isInteger(lPort) || lPort < 1 || lPort > 65535)) {
+      throw new Error(`chained_listeners[${id}] 无效 landing.port: ${rawLanding.port}`);
+    }
+    const blockDomains = Array.isArray(item.block_domains)
+      ? [...new Set(item.block_domains.map((d) => String(d || '').trim().replace(/^\+?\.?/, '').toLowerCase()).filter(Boolean))]
+      : [];
+    return {
+      id,
+      enabled,
+      name,
+      port,
+      protocol,
+      listen_host: listenHost,
+      proxy_name: proxyName,
+      transit_select_group: transitSelectGroup,
+      transit_fallback_group: transitFallbackGroup,
+      transits,
+      landing: {
+        type: lType,
+        server: String(rawLanding.server || '').trim(),
+        port: Number.isInteger(lPort) ? lPort : 0,
+        cipher: String(rawLanding.cipher || '').trim(),
+        cred_id: String(rawLanding.cred_id || '').trim(),
+        field: String(rawLanding.field || 'password').trim() || 'password',
+        password_file: String(rawLanding.password_file || '').trim(),
+        username: String(rawLanding.username || ''),
+        password: String(rawLanding.password || ''),
+        udp: rawLanding.udp !== false,
+      },
+      block_domains: blockDomains,
+      remark: String(item.remark || ''),
+    };
+  });
 }
 
 export function getDefaultPaths(explicitDataDir = null) {
@@ -304,6 +384,7 @@ export function loadRulesFile(rulesPath) {
   }
 
   const homeport = normalizeHomeportConfig(parsed.homeport);
+  const chainedListeners = normalizeChainedListeners(parsed.chained_listeners);
   const rawExcludes = Array.isArray(parsed.tun?.route_exclude_address) ? parsed.tun.route_exclude_address : DEFAULT_EXCLUDES;
   return {
     engine,
@@ -343,6 +424,7 @@ export function loadRulesFile(rulesPath) {
     },
     app_listeners: appListeners,
     homeport,
+    ...(chainedListeners.length > 0 ? { chained_listeners: chainedListeners } : {}),
   };
 }
 
@@ -487,6 +569,41 @@ function resolveHomeportWithCred(homeportCfg, defaults) {
     if (Number.isInteger(p) && p >= 1 && p <= 65535) resolved.port = p;
   }
   return resolved;
+}
+
+function resolveChainedListenersSecrets(chainedList, defaults, configBaseDir) {
+  if (!Array.isArray(chainedList) || chainedList.length === 0) return [];
+  const bin = defaults.agentsRoot
+    ? path.join(defaults.agentsRoot, 'skills', 'common', 'hi-runtime', 'bin', 'device-ctx.mjs')
+    : '';
+  const hasCredBin = Boolean(bin && fs.existsSync(bin));
+  return chainedList.map((item) => {
+    if (!item?.enabled) return item;
+    const landing = { ...item.landing };
+    if (!landing.password && landing.cred_id && hasCredBin) {
+      const res = spawnSync(
+        process.execPath,
+        [bin, 'cred-get', landing.cred_id, '--field', landing.field || 'password'],
+        { encoding: 'utf8', windowsHide: true, timeout: 8000 },
+      );
+      if (res.status === 0 && String(res.stdout || '').trim()) {
+        landing.password = String(res.stdout || '').trim();
+      }
+    }
+    if (!landing.password && landing.password_file) {
+      const candidates = path.isAbsolute(landing.password_file)
+        ? [landing.password_file]
+        : [
+            path.resolve(defaults.dataDir, landing.password_file),
+            ...(configBaseDir ? [path.resolve(configBaseDir, landing.password_file)] : []),
+          ];
+      const hit = candidates.find((p) => fs.existsSync(p));
+      if (hit) {
+        landing.password = fs.readFileSync(hit, 'utf8').trim();
+      }
+    }
+    return { ...item, landing };
+  });
 }
 
 export function assertConcordPathConfined(rawPath, baseDir, label) {
@@ -640,6 +757,23 @@ function buildIngressSection(opts, rulesCfg) {
       subRules[hpSubName] = [...LOOPBACK_RULES, `MATCH,${HOMEPORT_PROXY_NAME}`];
     }
   }
+  // 独立链式住宅/专用出口监听口（默认严格绑定 127.0.0.1，带专属拦截 sub-rules，绝不进入全局/TUN 规则）
+  for (const item of rulesCfg.chained_listeners || []) {
+    if (!item?.enabled) continue;
+    const p = applyPortOffset(item.port, offset);
+    if (usedPorts.has(p)) continue;
+    usedPorts.add(p);
+    const subName = `app-${String(item.name).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    listeners.push({
+      name: item.name,
+      type: item.protocol || 'mixed',
+      port: p,
+      listen: item.listen_host || '127.0.0.1',
+      rule: subName,
+    });
+    const blockRules = (item.block_domains || []).map((d) => `DOMAIN-SUFFIX,${d},REJECT`);
+    subRules[subName] = [...LOOPBACK_RULES, ...blockRules, `MATCH,${item.proxy_name}`];
+  }
   return {
     allowLan,
     mixedPort: applyPortOffset(opts.portMixed, offset),
@@ -682,6 +816,14 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
     for (const d of homeportDomains) {
       const key = `+.${d}`;
       if (!nameserverPolicy[key]) nameserverPolicy[key] = [...homeportDohDns];
+    }
+    // P4 custom.direct 逃生域名覆盖回 publicDns，保证逃生子域（如 escape.claude.ai）DNS 与数据面一致
+    for (const entry of rulesCfg.custom?.direct || []) {
+      const val = String(entry || '').trim();
+      if (!val || val.includes('/') || net.isIP(val) !== 0) continue;
+      const d = val.replace(/^\+?\.?/, '').toLowerCase();
+      if (!d || officeDomainSet.has(d) || allOfficeDomains.some((od) => matchDomainSuffix(d, od))) continue;
+      nameserverPolicy[`+.${d}`] = [...publicDns];
     }
   }
   nameserverPolicy['rule-set:cn-domain'] = [...publicDns];
@@ -738,7 +880,7 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
   return { dns, sniffer, ruleProviders, rules, homeportDomainCount: homeportDomains.length };
 }
 
-function buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport = null) {
+function buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport = null, resolvedChained = []) {
   const proxies = [
     { name: '🔁 本机回环', type: 'direct' },
     { name: '🏠 本地局域网', type: 'direct', 'interface-name': facts.publicIf },
@@ -776,6 +918,52 @@ function buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport = 
       'dialer-proxy': hp.dialer_proxy || HOMEPORT_JUMP_GROUP,
     };
     proxies.push(hpNode);
+  }
+
+  for (const item of resolvedChained || []) {
+    if (!item?.enabled) continue;
+    let dialerProxy = '🚀 海外代理';
+    if (hasProviders && Array.isArray(item.transits) && item.transits.length > 0) {
+      const transitNames = [];
+      for (const t of item.transits) {
+        transitNames.push(t.name);
+        proxyGroups.push({
+          name: t.name,
+          type: t.type || 'fallback',
+          use: providerIds,
+          ...(t.filter ? { filter: t.filter } : {}),
+          ...(t.exclude_filter ? { 'exclude-filter': t.exclude_filter } : {}),
+          url: 'https://www.gstatic.com/generate_204',
+          interval: 300,
+        });
+      }
+      proxyGroups.push({
+        name: item.transit_fallback_group,
+        type: 'fallback',
+        proxies: transitNames,
+        url: 'https://www.gstatic.com/generate_204',
+        interval: 300,
+      });
+      proxyGroups.push({
+        name: item.transit_select_group,
+        type: 'select',
+        proxies: [item.transit_fallback_group, ...transitNames],
+      });
+      dialerProxy = item.transit_select_group;
+    }
+    const l = item.landing;
+    const node = {
+      name: item.proxy_name,
+      type: l.type,
+      server: l.server,
+      port: Number(l.port),
+      ...(l.type === 'ss' && l.cipher ? { cipher: l.cipher } : {}),
+      ...(l.type !== 'ss' && l.username ? { username: l.username } : {}),
+      ...(l.password ? { password: l.password } : {}),
+      ...(l.type === 'ss' || l.type === 'socks5' ? { udp: l.udp !== false } : {}),
+      'dialer-proxy': dialerProxy,
+    };
+    proxies.push(node);
   }
 
   // 办公网卡离线时办公出口只指向故障拒绝节点，避免办公/飞书流量静默滑落到 NET 公网出口
@@ -858,9 +1046,15 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
   }
   if (inPort) {
     const isHpPort = Boolean(hp?.enabled && hp.local_port && Number(hp.local_port) === inPort);
+    const chained = (rulesCfg.chained_listeners || []).find((c) => c?.enabled && Number(c.port) === inPort);
     const app = inPort === 17820 ? null : (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
-    if (inPort === 17820 || app || isHpPort) {
+    if (inPort === 17820 || app || isHpPort || chained) {
       if (isLoopbackTarget(target, isDomain, isIp)) return hit('P2', 'SUB-RULE,LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, `命中 P2 入口专道 :${inPort} 回环规则。`);
+      if (chained) {
+        const blk = isDomain ? (chained.block_domains || []).find((d) => matchDomainSuffix(target, d)) : null;
+        if (blk) return hit('P2', `SUB-RULE,DOMAIN-SUFFIX,${blk},REJECT`, 'REJECT', 'none', publicDns, `命中 P2 链式专口 :${inPort} (${chained.name}) 更新流量拦截规则。`);
+        return hit('P2', `LISTENER,${chained.name}:${inPort}`, chained.proxy_name, facts.publicIf, proxyDns, `命中 P2 链式专口 :${inPort} (${chained.name})。`);
+      }
       if (inPort === 17820) return officeHit('P2', `LISTENER,office-mixed:${inPort}`, '🏢 办公出口', `命中 P2 入口专道 :${inPort} (office-mixed)。`);
       if (app) {
         const isOff = app.target.includes('办公');
@@ -908,9 +1102,10 @@ export async function generateConfig(opts) {
   const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir);
   const hasProviders = Object.keys(proxyProviders).length > 0;
   const resolvedHomeport = resolveHomeportWithCred(rulesCfg.homeport, defaults);
+  const resolvedChained = resolveChainedListenersSecrets(rulesCfg.chained_listeners, defaults, configBaseDir);
   const ing = buildIngressSection(opts, rulesCfg);
   const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen, configBaseDir);
-  const eg = buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport);
+  const eg = buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport, resolvedChained);
 
   const hasProcessRules = (rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0;
   const effectiveUiDir = toPortableConfigPath(opts.uiDir, configBaseDir, { prefixDot: false });
@@ -949,6 +1144,7 @@ export async function generateConfig(opts) {
     ruleProviderCount: Object.keys(cfg['rule-providers'] || {}).length, proxyCount: cfg.proxies.length, groupCount: cfg['proxy-groups'].length,
     ruleCount: cfg.rules.length, policyCount: Object.keys(cfg.dns['nameserver-policy'] || {}).length,
     homeportEnabled: Boolean(rulesCfg.homeport?.enabled), homeportDomainCount: rd.homeportDomainCount || 0,
+    chainedListenerCount: (rulesCfg.chained_listeners || []).filter((c) => c?.enabled).length,
   };
   if (opts.out) {
     atomicWriteFileSync(opts.out, yamlText);

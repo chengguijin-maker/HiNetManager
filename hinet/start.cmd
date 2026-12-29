@@ -24,9 +24,11 @@ if defined NODE_EXE if exist "%CTL_SCRIPT%" (
 )
 
 echo [WARN] 未检测到系统 Node.js，无法启动 19091 管理界面。
-tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
-if not errorlevel 1 (
-  echo [INFO] 检测到 HiNetManager.exe 已在运行，保持核心不动（绝不执行强制重启恢复）。
+set "HAS_CORE=0"
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+if "%HAS_CORE%"=="1" (
+  echo [INFO] 检测到核心进程（HiNetManager.exe / concord.exe）已在运行，保持核心不动（绝不执行强制重启恢复）。
   if exist "%DESKTOP_EXE%" (
     start "" "%DESKTOP_EXE%" --hub-url http://127.0.0.1:19091/ --minimized
   )

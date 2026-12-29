@@ -176,7 +176,7 @@ export async function inspectWinBatchAsync({ officeIf = '办公', publicIf = 'NE
   if (process.platform !== 'win32') {
     return parseWinBatchJson('{}');
   }
-  const res = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs(officeIf, publicIf)], { timeout: 10000 });
+  const res = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs(officeIf, publicIf)], { timeout: 20000 });
   return res.ok ? parseWinBatchJson(res.stdout) : parseWinBatchJson('{}');
 }
 

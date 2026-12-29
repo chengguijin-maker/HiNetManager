@@ -43,8 +43,11 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(url: string, opts: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
-  const { timeoutMs = 15000, headers, ...rest } = opts;
+async function request<T>(
+  url: string,
+  opts: RequestInit & { timeoutMs?: number; allowReportFalse?: boolean } = {}
+): Promise<T> {
+  const { timeoutMs = 15000, allowReportFalse = false, headers, ...rest } = opts;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -65,7 +68,8 @@ async function request<T>(url: string, opts: RequestInit & { timeoutMs?: number 
         data = { error: text };
       }
     }
-    if (!res.ok || data.ok === false) {
+    const isErrorResponse = !res.ok || (data.ok === false && (!allowReportFalse || Boolean(data.error)));
+    if (isErrorResponse) {
       throw new ApiError(
         String(data.error || `HTTP ${res.status}`),
         data,
@@ -241,12 +245,14 @@ export const hinetApi = {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: payload.live ? 90000 : 20000,
+      allowReportFalse: true,
     }),
   verifyHomeport: () =>
     request<HomeportVerifyResponse>('/api/homeport/verify', {
       method: 'POST',
       body: JSON.stringify({}),
       timeoutMs: 35000,
+      allowReportFalse: true,
     }),
   getConnections: (limit = 50) =>
     request<ConnectionsSummaryResponse>(`/api/connections/summary?limit=${limit}`),

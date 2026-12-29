@@ -9,7 +9,7 @@ import { HINET_SCHEMA } from './schema.mjs';
 import {
   applyPortOffset, collectHomeportDomains, generateConfig, getDefaultPaths, HOMEPORT_JUMP_GROUP,
   HOMEPORT_PROXY_NAME, loadNetworkFacts, loadNetworkFactsAsync, loadRulesFile,
-  normalizeHomeportConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
+  normalizeChainedListeners, normalizeHomeportConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
   simulateTraffic, VALID_ENGINES, validateRustRegex,
 } from './core/config.mjs';
 import {
@@ -87,6 +87,18 @@ function sanitizeRulesForClient(cfg) {
     safe.homeport.hasPassword = hasPassword;
     safe.homeport.passwordMasked = hasPassword ? '••••••••' : '';
   }
+  if (Array.isArray(safe.chained_listeners)) {
+    safe.chained_listeners = safe.chained_listeners.map((item) => {
+      if (!item || typeof item !== 'object' || !item.landing || typeof item.landing !== 'object') return item;
+      const rawPwd = String(item.landing.password || '');
+      const hasPassword = rawPwd.length > 0;
+      const landing = { ...item.landing };
+      delete landing.password;
+      landing.hasPassword = hasPassword;
+      landing.passwordMasked = hasPassword ? '••••••••' : '';
+      return { ...item, landing };
+    });
+  }
   return safe;
 }
 
@@ -125,6 +137,25 @@ export function mergeEditableRules(existingRaw, patch) {
     delete mergedHp.hasPassword;
     delete mergedHp.passwordMasked;
     next.homeport = normalizeHomeportConfig(mergedHp);
+  }
+  if (patch.chained_listeners !== undefined) {
+    if (!Array.isArray(patch.chained_listeners)) throw new Error('chained_listeners 必须为数组');
+    const prevMap = new Map(
+      (Array.isArray(existingRaw?.chained_listeners) ? existingRaw.chained_listeners : []).map((c) => [c?.id, c]),
+    );
+    const mergedList = patch.chained_listeners.map((item) => {
+      const prev = prevMap.get(item?.id) || {};
+      const landing = item?.landing && typeof item.landing === 'object' ? { ...(prev.landing || {}), ...item.landing } : { ...(prev.landing || {}) };
+      if (item?.landing?.password === '' || item?.landing?.password === undefined || item?.landing?.password === null) {
+        landing.password = String(prev?.landing?.password || '');
+      } else {
+        landing.password = String(item.landing.password);
+      }
+      delete landing.hasPassword;
+      delete landing.passwordMasked;
+      return { ...prev, ...item, landing };
+    });
+    next.chained_listeners = normalizeChainedListeners(mergedList);
   }
   for (const k of ['office_domains', 'feishu_domains', 'bypass_processes', 'office_processes', 'share_links']) {
     if (Array.isArray(next[k])) next[k] = cleanList(next[k]);
@@ -168,7 +199,7 @@ export function mergeEditableRules(existingRaw, patch) {
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`app_listeners[${idx}] port 必须为 1..65535 的整数（当前: ${x?.port}）`);
       if (seenPorts.has(port)) throw new Error(`app_listeners 端口重复: ${port}`);
       seenPorts.add(port);
-      return { name, port, protocol: String(x?.protocol || 'mixed'), target, lock_target: x?.lock_target !== false, remark: String(x?.remark || '') };
+      return { name, port, protocol: String(x?.protocol || 'mixed'), target, ...(x?.listen_host ? { listen_host: String(x.listen_host).trim() } : {}), lock_target: x?.lock_target !== false, remark: String(x?.remark || '') };
     });
   }
   if (Array.isArray(patch.subscriptions)) {
@@ -300,13 +331,42 @@ function readRuntimeDnsSummary(configFile) {
 
 function computeConfigDiff(prevObj = {}, nextObj = {}) {
   const diff = [];
-  const keys = ['engine', 'takeover_mode', 'profile_mode', 'allow_lan', 'block_quic_on_proxy', 'listen_host', 'tun', 'dns', 'sniffer', 'homeport', 'subscriptions', 'share_links', 'app_listeners', 'custom', 'office_domains', 'feishu_domains', 'office_processes', 'bypass_processes'];
+  const keys = ['engine', 'takeover_mode', 'profile_mode', 'allow_lan', 'block_quic_on_proxy', 'listen_host', 'tun', 'dns', 'sniffer', 'homeport', 'chained_listeners', 'subscriptions', 'share_links', 'app_listeners', 'custom', 'office_domains', 'feishu_domains', 'office_processes', 'bypass_processes'];
   for (const k of keys) {
     const a = JSON.stringify(prevObj?.[k] ?? null);
     const b = JSON.stringify(nextObj?.[k] ?? null);
     if (a !== b) diff.push({ field: k, changed: true });
   }
   return diff;
+}
+
+function readLinuxProcAdapters(facts) {
+  if (process.platform !== 'linux' || !fs.existsSync('/proc/net/dev')) return null;
+  try {
+    const raw = fs.readFileSync('/proc/net/dev', 'utf8');
+    const out = [];
+    for (const line of raw.split(/\r?\n/).slice(2)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const name = line.slice(0, idx).trim();
+      if (!name) continue;
+      let status = 'Up';
+      try {
+        const op = fs.readFileSync(`/sys/class/net/${name}/operstate`, 'utf8').trim().toLowerCase();
+        if (op === 'down') status = 'Down';
+        else if (op === 'up' || op === 'unknown') status = 'Up';
+        else status = op || 'Unknown';
+      } catch {}
+      const low = name.toLowerCase();
+      const role = low === String(facts.officeIf || '').toLowerCase()
+        ? 'office'
+        : (low === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun|^tun\d*$|^utun\d*$/i.test(name) ? 'tun' : 'other'));
+      out.push({ name, status, role });
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 async function listNetworkAdaptersInfo(genOpts) {
@@ -318,18 +378,23 @@ async function listNetworkAdaptersInfo(genOpts) {
     for (const name of up || []) {
       const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
         ? 'office'
-        : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun/i.test(name) ? 'tun' : 'other'));
+        : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun|^tun\d*$|^utun\d*$/i.test(name) ? 'tun' : 'other'));
       adapters.push({ name, status: 'Up', role });
     }
   }
   if (adapters.length === 0) {
-    const ifaces = os.networkInterfaces() || {};
-    for (const [name, list] of Object.entries(ifaces)) {
-      const ipv4 = (list || []).find((x) => x.family === 'IPv4' && !x.internal)?.address || (list || []).find((x) => x.family === 'IPv4')?.address || '';
-      const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
-        ? 'office'
-        : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/tun|meta/i.test(name) ? 'tun' : 'other'));
-      adapters.push({ name, status: 'Up', ...(ipv4 ? { ipv4 } : {}), role });
+    const procAdapters = readLinuxProcAdapters(facts);
+    if (procAdapters && procAdapters.length > 0) {
+      adapters.push(...procAdapters);
+    } else {
+      const ifaces = os.networkInterfaces() || {};
+      for (const [name, list] of Object.entries(ifaces)) {
+        const ipv4 = (list || []).find((x) => x.family === 'IPv4' && !x.internal)?.address || (list || []).find((x) => x.family === 'IPv4')?.address || '';
+        const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
+          ? 'office'
+          : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun|^tun\d*$|^utun\d*$/i.test(name) ? 'tun' : 'other'));
+        adapters.push({ name, status: 'Up', ...(ipv4 ? { ipv4 } : {}), role });
+      }
     }
   }
   return {
