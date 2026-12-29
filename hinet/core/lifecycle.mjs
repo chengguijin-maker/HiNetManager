@@ -59,7 +59,63 @@ export function getRuntimePaths(sandboxDir = null, { dataDir = null } = {}) {
   };
 }
 
-export function resolveBinaryPath(explicitBin = null) {
+export function detectEngine(explicitEngine = null, binPath = null) {
+  const norm = String(explicitEngine || '').trim().toLowerCase();
+  if (norm === 'concord' || norm === 'mihomo') return norm;
+  if (binPath) {
+    const base = path.basename(String(binPath)).toLowerCase();
+    if (base === 'concord' || base === 'concord.exe' || base.startsWith('concord-')) return 'concord';
+  }
+  return 'mihomo';
+}
+
+export function buildKernelTestArgs(engine, workDir, configPath) {
+  // 实测官方 concord v0.1.1+3：-t 仅接受 -c <file>，严禁传 -d 或 -f
+  if (engine === 'concord') return ['-t', '-c', configPath];
+  return ['-t', '-d', workDir, '-f', configPath];
+}
+
+export function buildKernelRunArgs(engine, workDir, configPath) {
+  if (engine === 'concord') return ['run', '-d', workDir, '-c', configPath];
+  return ['-d', workDir, '-f', configPath];
+}
+
+function buildReloadPayload(configPath, engine = 'mihomo') {
+  if (engine === 'concord') {
+    try {
+      return { payload: fs.readFileSync(configPath, 'utf8') };
+    } catch {
+      return { path: configPath };
+    }
+  }
+  return { path: configPath };
+}
+
+function resolveRulesEngineSafe(rulesFile) {
+  try {
+    if (!rulesFile) return 'mihomo';
+    return loadRulesFile(rulesFile).engine || 'mihomo';
+  } catch {
+    return 'mihomo';
+  }
+}
+
+export function resolveBinaryPath(explicitBin = null, engine = 'mihomo') {
+  const eng = detectEngine(engine, explicitBin);
+  if (eng === 'concord') {
+    const candidates = [explicitBin, process.env.HINET_CONCORD_BIN?.trim()].filter(Boolean);
+    if (process.platform === 'win32') {
+      candidates.push(path.join(REPO_ROOT, 'bin', 'concord.exe'), path.join(REPO_ROOT, 'bin', 'concord'));
+    } else {
+      candidates.push(
+        path.join(REPO_ROOT, 'bin', 'concord'),
+        path.join(REPO_ROOT, 'bin', 'concord.exe'),
+        path.join(REPO_ROOT, 'data', 'tmp', 'concord-wsl-test', 'concord'),
+      );
+    }
+    for (const p of candidates) if (fs.existsSync(p)) return path.resolve(p);
+    throw new Error(`未找到 concord 可执行文件（请放置于 bin/concord(.exe) 或配置 HINET_CONCORD_BIN）：${candidates.join(', ')}`);
+  }
   const candidates = [explicitBin, process.env.HINET_BIN?.trim()].filter(Boolean);
   if (process.platform === 'win32') candidates.push(path.join(REPO_ROOT, 'bin', 'HiNetManager.exe'), path.join(REPO_ROOT, 'bin', 'HiNetManager'));
   else candidates.push(path.join(REPO_ROOT, 'bin', 'HiNetManager'), path.join(REPO_ROOT, 'bin', 'HiNetManager.exe'));
@@ -450,7 +506,22 @@ export function rotateLogIfNeeded(filePath, { maxBytes = 5 * 1024 * 1024, keep =
   } catch { return false; }
 }
 
-function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts = {}) {
+function parseConcordTestJson(stdout = '') {
+  const trimmed = String(stdout || '').trim();
+  if (!trimmed) return null;
+  try { return JSON.parse(trimmed); } catch {}
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
+      try { return JSON.parse(lines[i]); } catch {}
+    }
+  }
+  return null;
+}
+
+function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts = {}, engine = null) {
+  const eng = detectEngine(engine, binPath);
+  const args = buildKernelTestArgs(eng, workDir, configPath);
   const safePaths = buildSafePaths(rt || { workDir }, genOpts, [workDir]);
   return new Promise((resolve, reject) => {
     let stdout = '', stderr = '', settled = false, timer = null;
@@ -459,11 +530,23 @@ function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts =
       settled = true;
       if (timer) clearTimeout(timer);
       if (err) return reject(err);
+      if (eng === 'concord') {
+        const parsed = parseConcordTestJson(stdout);
+        if (code !== 0) {
+          const detail = parsed?.error ? String(parsed.error) : `${stdout}\n${stderr}`.trim();
+          return reject(new Error(`Concord -t 校验失败 (exit=${code}): ${detail}`));
+        }
+        const warnings = Array.isArray(parsed?.warnings) ? parsed.warnings : [];
+        return resolve({ engine: 'concord', stdout: stdout.trim(), warnings });
+      }
       if (code !== 0) return reject(new Error(`HiNetManager -t 校验失败 (exit=${code}):\n${stdout}\n${stderr}`.trim()));
-      resolve(stdout.trim());
+      resolve({ engine: 'mihomo', stdout: stdout.trim(), warnings: [] });
     };
-    const child = spawn(binPath, ['-t', '-d', workDir, '-f', configPath], {
-      windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths }, stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(binPath, args, {
+      cwd: workDir,
+      windowsHide: true,
+      env: { ...process.env, ...(eng === 'mihomo' ? { SAFE_PATHS: safePaths } : {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
     child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
@@ -471,7 +554,7 @@ function runOfflineConfigTest(binPath, workDir, configPath, rt = null, genOpts =
     child.on('close', (code) => finish(null, code));
     timer = setTimeout(() => {
       try { child.kill('SIGKILL'); } catch {}
-      finish(new Error(`HiNetManager -t 校验超时 (30000ms)`));
+      finish(new Error(`${eng === 'concord' ? 'Concord' : 'HiNetManager'} -t 校验超时 (30000ms)`));
     }, 30000);
   });
 }
@@ -504,37 +587,57 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
       }
     } catch {}
   }
-  const liveRulesDir = genOpts.rulesDir || rt.rulesDir;
-  if (liveRulesDir && fs.existsSync(liveRulesDir)) {
+  const legacyCacheDir = path.join(process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache'), 'HiNetManager');
+  const ruleSeedDirs = [genOpts.rulesDir, rt.rulesDir, path.join(legacyCacheDir, 'rules')].filter(Boolean);
+  for (const dir of ruleSeedDirs) {
+    if (!fs.existsSync(dir)) continue;
     try {
-      for (const ent of fs.readdirSync(liveRulesDir, { withFileTypes: true })) {
-        if (ent.isFile()) fs.copyFileSync(path.join(liveRulesDir, ent.name), path.join(dryRulesDir, ent.name));
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!ent.isFile()) continue;
+        const dst = path.join(dryRulesDir, ent.name);
+        if (!fs.existsSync(dst)) fs.copyFileSync(path.join(dir, ent.name), dst);
       }
     } catch {}
   }
-  for (const geoFile of [rt.geoipMetadbFile, rt.geoipDatFile]) {
-    try { if (geoFile && fs.existsSync(geoFile)) fs.copyFileSync(geoFile, path.join(dryWorkDir, path.basename(geoFile))); } catch {}
+  const geoSeedBases = [rt.workDir, rt.dataDir, legacyCacheDir].filter(Boolean);
+  for (const geoName of ['geoip.metadb', 'geoip.dat']) {
+    const dst = path.join(dryWorkDir, geoName);
+    const directFile = geoName === 'geoip.metadb' ? rt.geoipMetadbFile : rt.geoipDatFile;
+    const src = [directFile, ...geoSeedBases.map((b) => path.join(b, geoName))].find((p) => p && fs.existsSync(p));
+    try { if (src && !fs.existsSync(dst)) fs.copyFileSync(src, dst); } catch {}
   }
   if (genOpts.cnIpFile && fs.existsSync(genOpts.cnIpFile)) { try { fs.copyFileSync(genOpts.cnIpFile, path.join(dryRulesDir, path.basename(genOpts.cnIpFile))); } catch {} }
   if (genOpts.cnDomainFile && fs.existsSync(genOpts.cnDomainFile)) { try { fs.copyFileSync(genOpts.cnDomainFile, path.join(dryRulesDir, path.basename(genOpts.cnDomainFile))); } catch {} }
   const isolatedGenOpts = { ...genOpts, providersDir: dryProvidersDir, rulesDir: dryRulesDir, uiDir: '', workDir: dryWorkDir };
   let summary = null;
+  let effectiveEngine = 'mihomo';
+  let warnings = [];
   const sandboxApi = {};
   try {
     await step('stage1_generate_and_test', async () => {
       const gen1 = await generateConfig({ ...isolatedGenOpts, out: stage1Path });
       summary = gen1.summary;
-      await runOfflineConfigTest(binPath, dryWorkDir, stage1Path, rt, isolatedGenOpts);
-      return `规则=${summary.ruleCount}, 策略=${summary.policyCount}`;
+      effectiveEngine = detectEngine(summary.engine, binPath);
+      const effectiveBin = binPath || resolveBinaryPath(null, effectiveEngine);
+      const testRes = await runOfflineConfigTest(effectiveBin, dryWorkDir, stage1Path, rt, isolatedGenOpts, effectiveEngine);
+      warnings = Array.isArray(testRes?.warnings) ? testRes.warnings : [];
+      return `引擎=${effectiveEngine}, 规则=${summary.ruleCount}, 策略=${summary.policyCount}${warnings.length ? `, 告警=${warnings.length}` : ''}`;
     });
-    if (!sandbox) return { ok: true, stage1: 'passed', stage2: 'skipped', summary, steps };
+    if (!sandbox) return { ok: true, engine: effectiveEngine, warnings, stage1: 'passed', stage2: 'skipped', summary, steps };
 
     const sbOffset = Number(genOpts.portOffset) ? Number(genOpts.portOffset) + 1000 : 12000;
     const sbCtl = applyPortOffset(genOpts.portCtl, sbOffset);
     await step('stage2_sandbox_boot_and_probe', async () => {
       await generateConfig({ ...isolatedGenOpts, portOffset: sbOffset, forceDisableTun: true, out: stage2Path });
+      const effectiveBin = binPath || resolveBinaryPath(null, effectiveEngine);
+      const runArgs = buildKernelRunArgs(effectiveEngine, dryWorkDir, stage2Path);
       const safePaths = buildSafePaths(rt, isolatedGenOpts, [dryWorkDir, dryProvidersDir, dryRulesDir]);
-      const child = spawn(binPath, ['-d', dryWorkDir, '-f', stage2Path], { stdio: 'ignore', windowsHide: true, env: { ...process.env, SAFE_PATHS: safePaths } });
+      const child = spawn(effectiveBin, runArgs, {
+        cwd: dryWorkDir,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: { ...process.env, ...(effectiveEngine === 'mihomo' ? { SAFE_PATHS: safePaths } : {}) },
+      });
       try {
         await waitForReady(sbCtl, genOpts.secret, 12000, { checkUi: false });
         for (const ep of ['/version', '/proxies', '/providers/proxies', '/providers/rules']) {
@@ -554,7 +657,7 @@ export async function runDryRun(genOpts, binPath, rt, { sandbox = true } = {}) {
         else try { child.kill('SIGTERM'); } catch {}
       }
     });
-    return { ok: true, stage1: 'passed', stage2: 'passed', sandboxApi, summary, steps };
+    return { ok: true, engine: effectiveEngine, warnings, stage1: 'passed', stage2: 'passed', sandboxApi, summary, steps };
   } finally {
     if (fs.existsSync(dryWorkDir)) try { fs.rmSync(dryWorkDir, { recursive: true, force: true }); } catch {}
   }
@@ -664,7 +767,8 @@ async function performAutoRollbackInLock({
 
   try {
     atomicWriteFileSync(rt.configFile, fs.readFileSync(fallbackCfgPath));
-    const rbRes = await probeApiFn(effectiveCtl, secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+    const rbEngine = resolveRulesEngineSafe(rulesFile);
+    const rbRes = await probeApiFn(effectiveCtl, secret, '/configs?force=true', 'PUT', buildReloadPayload(rt.configFile, rbEngine), 10000);
     if (!rbRes?.ok) {
       const body = typeof rbRes?.text === 'function' ? await rbRes.text().catch(() => '') : '';
       return {
@@ -704,8 +808,9 @@ async function performAutoRollbackInLock({
 export async function safeApplyAndReload(genOpts, explicitBin = null, reason = 'reload', options = {}) {
   const rt = options.rt || getRuntimePaths();
   return withConfigLock(rt, async () => {
-    const binPath = options.skipDryRun ? null : resolveBinaryPath(explicitBin);
     const rulesFile = genOpts.rulesFile || rt.rulesFile;
+    const engine = resolveRulesEngineSafe(rulesFile);
+    const binPath = options.skipDryRun ? null : resolveBinaryPath(explicitBin, engine);
     const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
     const effectiveMixed = applyPortOffset(genOpts.portMixed, genOpts.portOffset);
     const effectiveOffice = applyPortOffset(genOpts.portOffice, genOpts.portOffset);
@@ -714,11 +819,12 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
     const sleepFn = options.sleepFn || sleep;
 
     const dryRun = options.skipDryRun
-      ? { stage1: 'skipped', stage2: 'skipped', steps: [] }
+      ? { engine, warnings: [], stage1: 'skipped', stage2: 'skipped', steps: [] }
       : await runDryRun({ ...genOpts, rulesFile }, binPath, rt, { sandbox: options.sandbox !== false });
     const steps = [...(dryRun.steps || [])];
 
     const rulesCfg = loadRulesFile(rulesFile);
+    const effectiveEngine = rulesCfg.engine || 'mihomo';
     const expectTun = options.expectTun !== undefined
       ? Boolean(options.expectTun)
       : (rulesCfg.takeover_mode === 'tun' && !genOpts.forceDisableTun && !rt.sandbox);
@@ -733,7 +839,7 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
 
     const tReload = Date.now();
     try {
-      const res = await probeApiFn(effectiveCtl, genOpts.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+      const res = await probeApiFn(effectiveCtl, genOpts.secret, '/configs?force=true', 'PUT', buildReloadPayload(rt.configFile, effectiveEngine), 10000);
       if (!res?.ok) {
         const body = typeof res?.text === 'function' ? await res.text().catch(() => '') : '';
         const safePathErr = isSafePathsMismatchError(res?.status, body);
@@ -846,6 +952,7 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
     const pidState = readSinglePidFile(rt.pidFile);
     return {
       ok: true,
+      engine: effectiveEngine,
       reloaded: true,
       verified: true,
       method: 'rc_api',
@@ -853,7 +960,8 @@ export async function safeApplyAndReload(genOpts, explicitBin = null, reason = '
       lastKnownGoodDir: lkg.dir,
       pid: pidState?.pid ?? null,
       pidUnchanged: Boolean(pidState?.alive),
-      dryRun: { stage1: dryRun.stage1, stage2: dryRun.stage2 },
+      dryRun: { stage1: dryRun.stage1, stage2: dryRun.stage2, warnings: dryRun.warnings || [] },
+      warnings: dryRun.warnings || [],
       sysproxy,
       summary,
       steps,
@@ -995,6 +1103,8 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
   const rulesFile = genOpts.rulesFile || rt.rulesFile;
   let rulesCfg = null;
   try { rulesCfg = loadRulesFile(rulesFile); } catch {}
+  const engine = detectEngine(launchOpts.engine || rulesCfg?.engine, binPath);
+  const runArgs = buildKernelRunArgs(engine, rt.workDir, configPath);
   const expectTun = launchOpts.expectTun !== undefined
     ? Boolean(launchOpts.expectTun)
     : Boolean(rulesCfg && rulesCfg.takeover_mode === 'tun' && !genOpts.forceDisableTun && !rt.sandbox);
@@ -1005,7 +1115,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
   if (needsElevation) {
     fs.mkdirSync(rt.tmpDir, { recursive: true });
     const specPath = path.join(rt.tmpDir, `elevated-launch-${process.pid}.json`);
-    atomicWriteFileSync(specPath, JSON.stringify({ binPath, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths }));
+    atomicWriteFileSync(specPath, JSON.stringify({ binPath, args: runArgs, workDir: rt.workDir, configPath, logFile: rt.logFile, safePaths: engine === 'mihomo' ? safePaths : '' }));
     const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
     const psCmd = buildElevatedLaunchPsCmd(process.execPath, ctlScript, specPath);
     const er = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
@@ -1016,7 +1126,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
   } else {
     rotateLogIfNeeded(rt.logFile);
     const outFd = fs.openSync(rt.logFile, 'a');
-    const c = spawn(binPath, ['-d', rt.workDir, '-f', configPath], { detached: !foreground, stdio: ['ignore', outFd, outFd], windowsHide: true, env });
+    const c = spawn(binPath, runArgs, { cwd: rt.workDir, detached: !foreground, stdio: ['ignore', outFd, outFd], windowsHide: true, env: engine === 'mihomo' ? env : process.env });
     if (!foreground) c.unref();
     fs.closeSync(outFd);
     childPid = c.pid;
@@ -1024,7 +1134,7 @@ async function launchKernel(rt, binPath, configPath, genOpts, hubPort, foregroun
 
   atomicWriteFileSync(rt.pidFile, `${childPid}\n`);
   atomicWriteFileSync(rt.metaFile, `${JSON.stringify({
-    pid: childPid, controller: effectiveCtl, secret: effectiveSecret,
+    pid: childPid, engine, controller: effectiveCtl, secret: effectiveSecret,
     mixedPort: effectiveMixed, officePort: effectiveOffice,
     configPath, logPath: rt.logFile, sandbox: rt.sandbox, startedAt: new Date().toISOString(),
   }, null, 2)}\n`);
@@ -1090,7 +1200,8 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
   const force = Boolean(options.force || hasForce);
   const genOpts = parseGenArgs(cleaned);
   const targetConfig = genOpts.out || rt.configFile;
-  const binPath = resolveBinaryPath(explicitBin);
+  const startEngine = resolveRulesEngineSafe(genOpts.rulesFile || rt.rulesFile);
+  const binPath = resolveBinaryPath(explicitBin, startEngine);
   const effectiveCtl = applyPortOffset(genOpts.portCtl, genOpts.portOffset);
   const effectiveMixed = applyPortOffset(genOpts.portMixed, genOpts.portOffset);
   const effectiveOffice = applyPortOffset(genOpts.portOffice, genOpts.portOffset);
@@ -1181,7 +1292,8 @@ export async function cmdStart(foreground, noHub, explicitBin, passThrough = [],
   const launchResult = await withConfigLock(rt, async () => {
     ensureSandboxGeoAssets(rt);
     const { summary } = await generateConfig({ ...genOpts, out: targetConfig });
-    await runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts);
+    const launchEngine = detectEngine(summary.engine, binPath);
+    await runOfflineConfigTest(binPath, rt.workDir, targetConfig, rt, genOpts, launchEngine);
     const pidToStop = decision.mode === 'cleanup_stale'
       ? decision.stalePid
       : (decision.mode === 'adopt' && force && pathCheck.mismatch ? decision.realPid : null);
@@ -1366,8 +1478,8 @@ export async function cmdRollback({
         if (!fs.existsSync(snapRules)) throw new Error(`快照缺少规则文件: ${snapRules}`);
 
         // 先在未改动正式 rulesFile 前完成 YAML 校验与预检，失败绝不污染现役磁盘配置
-        loadRulesFile(snapRules);
-        const binPath = resolveBinaryPath(explicitBin);
+        const snapCfg = loadRulesFile(snapRules);
+        const binPath = resolveBinaryPath(explicitBin, snapCfg.engine);
         await runDryRun({ ...genOpts, rulesFile: snapRules }, binPath, rt, { sandbox: sandbox !== undefined ? sandbox : !rt.sandbox });
 
         const restored = restoreSnapshotFiles(rt, targetId, rulesFile);
@@ -1403,12 +1515,13 @@ export async function cmdRollback({
       if (!lkgCfg || !fs.existsSync(lkgCfg)) {
         throw new Error('没有可用的历史快照或 last-known-good 配置');
       }
-      const binPath = resolveBinaryPath(explicitBin);
-      await runOfflineConfigTest(binPath, rt.workDir, lkgCfg, rt, genOpts);
+      const lkgEngine = resolveRulesEngineSafe(lkgRules);
+      const binPath = resolveBinaryPath(explicitBin, lkgEngine);
+      await runOfflineConfigTest(binPath, rt.workDir, lkgCfg, rt, genOpts, lkgEngine);
       if (lkgRules && fs.existsSync(lkgRules)) atomicWriteFileSync(rulesFile, fs.readFileSync(lkgRules));
       atomicWriteFileSync(rt.configFile, fs.readFileSync(lkgCfg));
       const cfgMeta = parseOfflineConfigMeta(rt.configFile, genOpts);
-      const res = await probeApiFn(cfgMeta.ctlAddr, cfgMeta.secret, '/configs?force=true', 'PUT', { path: rt.configFile }, 10000);
+      const res = await probeApiFn(cfgMeta.ctlAddr, cfgMeta.secret, '/configs?force=true', 'PUT', buildReloadPayload(rt.configFile, lkgEngine), 10000);
       if (!res?.ok) throw new Error(`在线回滚 last-known-good 失败: HTTP ${res?.status ?? 'unknown'}`);
       await verifyKernelPostApply({
         ctlAddr: cfgMeta.ctlAddr,
@@ -1449,10 +1562,11 @@ export async function cmdRollback({
       throw err;
     }
 
-    const binPath = resolveBinaryPath(explicitBin);
+    const offlineEngine = resolveRulesEngineSafe(srcRules);
+    const binPath = resolveBinaryPath(explicitBin, offlineEngine);
     ensureSandboxGeoAssets(rt);
     // 先校验待恢复配置有效，校验失败绝不停止当前运行的核心，也不覆写磁盘配置
-    await runOfflineConfigTest(binPath, rt.workDir, srcConfig, rt, genOpts);
+    await runOfflineConfigTest(binPath, rt.workDir, srcConfig, rt, genOpts, offlineEngine);
     const cfgMeta = parseOfflineConfigMeta(srcConfig, genOpts);
 
     const pidState = readSinglePidFile(rt.pidFile);
@@ -1562,8 +1676,9 @@ export async function cmdStatus(passThrough = [], overrideCtl = null, rt = getRu
 export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRuntimePaths(), { portOffset = 0, skipSysProxy = false } = {}) {
   const genOpts = parseGenArgs(passThrough);
   const facts = loadNetworkFacts({ ...genOpts, skipAdapterProbe: true });
+  const rulesEngine = resolveRulesEngineSafe(genOpts.rulesFile || rt.rulesFile);
   let binPath = null;
-  try { binPath = resolveBinaryPath(explicitBin); } catch {}
+  try { binPath = resolveBinaryPath(explicitBin, rulesEngine); } catch {}
   const wintunPath = binPath ? path.join(path.dirname(binPath), 'wintun.dll') : null;
   const gsudoPath = resolveGsudoPath();
   const ctlPort = Number(String(applyPortOffset(genOpts.portCtl, portOffset)).split(':')[1]) || 19090;
@@ -1588,11 +1703,15 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   };
   const issues = [];
   if (!binPath) issues.push('missing_binary');
+  if (rulesEngine === 'concord' && !rules['geoip.metadb'].exists) issues.push('missing_geoip_metadb');
   if (process.platform === 'win32' && (!wintunPath || !fs.existsSync(wintunPath))) issues.push('missing_wintun_dll');
   if (!pCtl) issues.push(`port_down_${ctlPort}`);
   if (!pMixed) issues.push(`port_down_${mixedPort}`);
   if (!pOffice) issues.push(`port_down_${officePort}`);
   if (winBatch.legacyTasks.length > 0) issues.push(`legacy_tasks:${winBatch.legacyTasks.join(',')}`);
+  if (Array.isArray(winBatch.weakHostDisabledAdapters) && winBatch.weakHostDisabledAdapters.length > 0) {
+    issues.push(`weak_host_send_disabled:${winBatch.weakHostDisabledAdapters.join(',')}`);
+  }
   const extraProcs = rt.sandbox ? 0 : countExtraNonSandboxHinetProcs(winBatch.hinetManagerProcs);
   if (extraProcs > 0) issues.push(`orphan_hinet_processes:${extraProcs}`);
   const liveKernelPid = !rt.sandbox && pCtl
@@ -1601,14 +1720,28 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   const kernelPathCheck = (!rt.sandbox && pCtl) ? inspectKernelPathMismatch(rt, liveKernelPid) : { mismatch: false, reason: null };
   if (kernelPathCheck.mismatch) issues.push(`kernel_path_mismatch:${kernelPathCheck.reason}`);
 
+  const weakHostList = winBatch.weakHostDisabledAdapters || [];
+  const rulesFresh = Boolean(
+    rules['gfw.mrs'].exists && rules['cn-domain.mrs'].exists && rules['cn-ip.mrs'].exists
+    && (rules['gfw.mrs'].ageDays == null || rules['gfw.mrs'].ageDays <= 14),
+  );
   return {
-    ok: issues.length === 0, action: 'doctor', sandbox: rt.sandbox, issues,
+    ok: issues.length === 0, action: 'doctor', engine: rulesEngine, sandbox: rt.sandbox, issues,
     binary: { exists: Boolean(binPath), path: binPath },
     wintun: { exists: Boolean(wintunPath && fs.existsSync(wintunPath)), path: wintunPath },
     gsudo: { available: Boolean(gsudoPath), path: gsudoPath },
-    sysproxy, rules, subCache: inspectFileFreshness(rt.subCacheFile),
+    sysproxy, rules,
+    assets: {
+      geoipMetadb: Boolean(rules['geoip.metadb'].exists),
+      geoipDat: Boolean(rules['geoip.dat'].exists),
+      rulesFresh,
+    },
+    subCache: inspectFileFreshness(rt.subCacheFile),
     ports: { ...(portOffset === 0 ? { 10820: p10820 } : {}), [officePort]: pOffice, [mixedPort]: pMixed, [ctlPort]: pCtl, [hubPort]: pHub },
-    adapters: winBatch.adapters, legacyTasks: { residual: winBatch.legacyTasks },
+    adapters: winBatch.adapters,
+    weakHostDisabledAdapters: weakHostList,
+    weakHostSendWarning: weakHostList.length > 0 ? `非 TUN 网卡 WeakHostSend 已关闭（${weakHostList.join(', ')}），请执行 rescue.cmd --native 或重新开启` : null,
+    legacyTasks: { residual: winBatch.legacyTasks },
     processCounts: { hinetManager: winBatch.hinetManagerProcs.length, hinetDesktop: winBatch.hinetDesktopCount },
     kernelPathCheck,
   };
@@ -1621,8 +1754,8 @@ export async function cmdUpdateRules(explicitBin = null, passThrough = [], rt = 
       ['cn-domain.mrs', rt.cnDomainFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs'],
       ['cn-ip.mrs', rt.cnIpFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.mrs'],
       ['private-domain.mrs', path.join(rt.rulesDir, 'private-domain.mrs'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.mrs'],
-      ['geoip.metadb', path.join(rt.workDir, 'geoip.metadb'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb'],
-      ['geoip.dat', path.join(rt.workDir, 'geoip.dat'), 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'],
+      ['geoip.metadb', rt.geoipMetadbFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.metadb'],
+      ['geoip.dat', rt.geoipDatFile, 'https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat'],
     ];
     const staged = await Promise.all(targets.map(async ([name, dest, url]) => {
       fs.mkdirSync(path.dirname(dest), { recursive: true });

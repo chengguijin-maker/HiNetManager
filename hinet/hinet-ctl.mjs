@@ -2,9 +2,11 @@
 /**
  * HiNetManager 服务控制器薄入口 (GPL-3.0)
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateConfig, parseGenArgs } from './core/config.mjs';
+import YAML from 'yaml';
+import { generateConfig, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
 import {
   atomicWriteFileSync, buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox,
   cmdDoctor, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus, cmdStop,
@@ -27,7 +29,7 @@ async function main() {
   const args = process.argv.slice(2);
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
-    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config> [选项]');
+    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config|set-mode|set-profile|simulate> [选项]');
     return;
   }
   let foreground = false, noHub = false, force = false, offline = false;
@@ -80,6 +82,65 @@ async function main() {
     const genOpts = parseGenArgs(pass);
     const { summary } = await generateConfig({ ...genOpts, out: genOpts.out || rt.configFile });
     out = { ok: true, ...summary };
+  } else if (sub === 'set-mode' || sub === 'set-profile') {
+    const isMode = sub === 'set-mode';
+    const validValues = isMode ? ['tun', 'system_proxy', 'port_only'] : ['company_direct', 'cn_anti_gfw'];
+    const fieldName = isMode ? 'takeover_mode' : 'profile_mode';
+    let targetVal = '';
+    const genPass = [];
+    for (let i = 0; i < pass.length; i += 1) {
+      const a = pass[i];
+      if ((a === '--mode' || a === '--profile') && i + 1 < pass.length) targetVal = String(pass[++i]).trim();
+      else if (!a.startsWith('-') && !targetVal) targetVal = String(a).trim();
+      else genPass.push(a);
+    }
+    if (!validValues.includes(targetVal)) {
+      throw new Error(`无效 ${fieldName}: ${targetVal || '(空)'}（仅支持 ${validValues.join(' | ')}）`);
+    }
+    const genOpts = parseGenArgs(genPass);
+    const rulesFile = genOpts.rulesFile || rt.rulesFile;
+    out = await withConfigLock(rt, async () => {
+      const readablePath = resolveRulesFile(rulesFile);
+      const prevText = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
+      const parsed = YAML.parse(prevText || '{}') || {};
+      parsed[fieldName] = targetVal;
+      atomicWriteFileSync(rulesFile, YAML.stringify(parsed, { lineWidth: 0 }));
+      try {
+        const st = await cmdStatus(genPass, null, rt, effectiveHubPort);
+        if (st.apiReachable) {
+          const rel = await safeApplyAndReload({ ...genOpts, rulesFile }, explicitBin, `cli-${sub}`, { rt, previousRulesContent: prevText });
+          return { ok: true, action: sub, [fieldName]: targetVal, ...rel };
+        }
+        const { summary } = await generateConfig({ ...genOpts, rulesFile, out: genOpts.out || rt.configFile });
+        return { ok: true, action: sub, [fieldName]: targetVal, reloaded: false, summary };
+      } catch (err) {
+        if (err?.autoRolledBack === undefined && prevText) atomicWriteFileSync(rulesFile, prevText);
+        throw err;
+      }
+    }, { reason: `cli:${sub}` });
+  } else if (sub === 'simulate') {
+    let target = '';
+    let procName = '';
+    let inPort = null;
+    let protocol = 'tcp';
+    let dstPort = 443;
+    const genPass = [];
+    for (let i = 0; i < pass.length; i += 1) {
+      const a = pass[i];
+      if ((a === '--domain' || a === '--target' || a === '--ip') && i + 1 < pass.length) target = String(pass[++i]).trim();
+      else if (a === '--process' && i + 1 < pass.length) procName = String(pass[++i]).trim();
+      else if ((a === '--in-port' || a === '--port') && i + 1 < pass.length) inPort = Number(pass[++i]) || null;
+      else if (a === '--protocol' && i + 1 < pass.length) protocol = String(pass[++i]).trim();
+      else if (a === '--dst-port' && i + 1 < pass.length) dstPort = Number(pass[++i]) || 443;
+      else if (!a.startsWith('-') && !target) target = String(a).trim();
+      else genPass.push(a);
+    }
+    if (!target) throw new Error('simulate 需要指定 --domain / --target / --ip');
+    const genOpts = parseGenArgs(genPass);
+    const rulesCfg = loadRulesFile(genOpts.rulesFile || rt.rulesFile);
+    const facts = loadNetworkFacts({ ...genOpts, platform: 'windows', skipAdapterProbe: true });
+    const result = simulateTraffic(rulesCfg, facts, { target, process: procName, inPort, protocol, dstPort });
+    out = { ok: true, action: 'simulate', result };
   } else throw new Error(`未知子命令: ${sub}`);
 
   if (out) console.log(JSON.stringify(out, null, 2));

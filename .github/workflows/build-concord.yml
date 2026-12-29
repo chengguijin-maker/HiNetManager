@@ -1,0 +1,270 @@
+name: Build Concord Core
+
+on:
+  workflow_dispatch:
+    inputs:
+      concord_ref:
+        description: "Concord Git commit or tag (default matches FlClash v0.9.7)"
+        type: string
+        default: "75f4014f32e149732979cf167485820199263400"
+      concord_version:
+        description: "CONCORD_VERSION product string (X.Y.Z)"
+        type: string
+        default: "5.0.0"
+      build_helper:
+        description: "Also build optional FlClash Windows Helper service (services/helper)"
+        type: boolean
+        default: false
+      flclash_ref:
+        description: "FlClash Git tag or commit for optional services/helper build"
+        type: string
+        default: "v0.9.7"
+      helper_core_name:
+        description: "CORE_NAME embedded into optional Windows Helper"
+        type: string
+        default: "concord.exe"
+  push:
+    tags:
+      - "concord-*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.100.0"
+  DEFAULT_CONCORD_REF: "75f4014f32e149732979cf167485820199263400"
+  DEFAULT_CONCORD_VERSION: "5.0.0"
+  DEFAULT_FLCLASH_REF: "v0.9.7"
+  CA_BUNDLE_NAME: "cacert-2026-09-25.pem"
+  CA_BUNDLE_SHA256: "a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505"
+
+jobs:
+  build-concord:
+    name: Build Concord (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bin_name: concord.exe
+            archive_ext: zip
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin_name: concord
+            archive_ext: tar.gz
+    outputs:
+      windows_core_sha256: ${{ steps.checksum.outputs.windows_core_sha256 }}
+    steps:
+      - name: Checkout Concord (pinned commit)
+        uses: actions/checkout@v4
+        with:
+          repository: concord-net/concord
+          ref: ${{ inputs.concord_ref || env.DEFAULT_CONCORD_REF }}
+          path: concord
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify pinned Concord commit
+        shell: bash
+        run: |
+          cd concord
+          echo "Concord HEAD: $(git rev-parse HEAD)"
+          git log -1 --oneline
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        shell: bash
+        run: |
+          rustup toolchain install "${{ env.RUST_TOOLCHAIN }}" --profile minimal --target "${{ matrix.target }}"
+          rustup default "${{ env.RUST_TOOLCHAIN }}"
+          rustc -vV
+          cargo -V
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: concord
+          key: concord-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}
+
+      - name: Install Linux build dependencies (CMake & libclang)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-install-recommends cmake clang libclang-dev pkg-config
+
+      - name: Install Windows NASM (for BoringSSL x86_64 assembly)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          if (-not (Test-Path "C:\Program Files\NASM\nasm.exe")) {
+            throw "NASM not found after installation"
+          }
+
+      - name: Fetch pinned CA certificate bundle
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/ca"
+          bundle="$RUNNER_TEMP/ca/$CA_BUNDLE_NAME"
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE_NAME"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+          cp "$bundle" concord/assets/ca-certificates.crt
+
+      - name: Build Concord release (Windows MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CONCORD_VERSION: ${{ inputs.concord_version || env.DEFAULT_CONCORD_VERSION }}
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          $env:Path = "C:\Program Files\NASM;C:\Program Files\LLVM\bin;$env:Path"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          if (-not $vs) { throw "Visual Studio / MSVC Build Tools not found" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64 && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { Set-Item -LiteralPath "Env:$($Matches[1])" -Value $Matches[2] }
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Command cl.exe, link.exe, cmake.exe, nasm.exe, cargo.exe, rustc.exe | Select-Object -ExpandProperty Source
+          Push-Location concord
+          cargo build --release --locked --target "${{ matrix.target }}" -p concord-desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Build Concord release (Linux x86_64)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CONCORD_VERSION: ${{ inputs.concord_version || env.DEFAULT_CONCORD_VERSION }}
+        run: |
+          cd concord
+          cargo build --release --locked --target "${{ matrix.target }}" -p concord-desktop
+
+      - name: Smoke test & package Concord artifact
+        id: checksum
+        shell: bash
+        env:
+          CONCORD_VERSION: ${{ inputs.concord_version || env.DEFAULT_CONCORD_VERSION }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          BIN_PATH="concord/target/${TARGET}/release/${BIN_NAME}"
+          test -f "$BIN_PATH"
+          "$BIN_PATH" --version
+          printf "rules:\n  - MATCH,DIRECT\n" > "$RUNNER_TEMP/smoke.yaml"
+          "$BIN_PATH" -t -c "$RUNNER_TEMP/smoke.yaml"
+
+          mkdir -p staging archives
+          cp "$BIN_PATH" "staging/${BIN_NAME}"
+          cp concord/LICENSE concord/THIRD_PARTY_NOTICES.md staging/
+          echo "concord_ref=${{ inputs.concord_ref || env.DEFAULT_CONCORD_REF }}" > staging/BUILD_INFO.txt
+          echo "concord_version=${CONCORD_VERSION}" >> staging/BUILD_INFO.txt
+          echo "target=${TARGET}" >> staging/BUILD_INFO.txt
+
+          ASSET_BASE="concord-hinet-v${CONCORD_VERSION}-${TARGET}"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            (cd staging && python -m zipfile -c "../archives/${ASSET_BASE}.zip" "${BIN_NAME}" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
+            cp "$BIN_PATH" "archives/${ASSET_BASE}.exe"
+            WIN_SHA=$(sha256sum "$BIN_PATH" | awk '{print $1}')
+            echo "windows_core_sha256=${WIN_SHA}" >> "$GITHUB_OUTPUT"
+          else
+            (cd staging && tar -czf "../archives/${ASSET_BASE}.tar.gz" "${BIN_NAME}" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
+            cp "$BIN_PATH" "archives/${ASSET_BASE}"
+          fi
+
+      - name: Upload Concord artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: concord-${{ matrix.target }}
+          path: archives/*
+          if-no-files-found: error
+
+  build-windows-helper:
+    name: Build Optional FlClash Windows Helper
+    needs: build-concord
+    if: ${{ inputs.build_helper == true }}
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Checkout FlClash (for services/helper)
+        uses: actions/checkout@v4
+        with:
+          repository: concord-net/FlClash
+          ref: ${{ inputs.flclash_ref || env.DEFAULT_FLCLASH_REF }}
+          path: flclash
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        shell: bash
+        run: |
+          rustup toolchain install "${{ env.RUST_TOOLCHAIN }}" --profile minimal --target x86_64-pc-windows-msvc
+          rustup default "${{ env.RUST_TOOLCHAIN }}"
+          rustc -vV
+
+      - name: Cache Helper Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: flclash/services/helper
+          key: flclash-helper-${{ env.RUST_TOOLCHAIN }}
+
+      - name: Build services/helper (windows-service feature)
+        shell: pwsh
+        env:
+          CORE_SHA256: ${{ needs.build-concord.outputs.windows_core_sha256 }}
+          CORE_NAME: ${{ inputs.helper_core_name || 'concord.exe' }}
+        run: |
+          if (-not $env:CORE_SHA256) { throw "Missing CORE_SHA256 from build-concord job" }
+          Write-Host "Embedding CORE_NAME=$env:CORE_NAME CORE_SHA256=$env:CORE_SHA256"
+          Push-Location flclash/services/helper
+          cargo build --release --locked --features windows-service --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Pop-Location
+
+          New-Item -ItemType Directory -Force -Path helper-archives | Out-Null
+          $bin = "flclash/services/helper/target/x86_64-pc-windows-msvc/release/helper.exe"
+          Copy-Item $bin "helper-archives/FlClashHelperService.exe"
+          Copy-Item "flclash/LICENSE" "helper-archives/LICENSE"
+          "core_name=$env:CORE_NAME`ncore_sha256=$env:CORE_SHA256`nflclash_ref=${{ inputs.flclash_ref || env.DEFAULT_FLCLASH_REF }}" | Out-File -Encoding utf8 "helper-archives/HELPER_INFO.txt"
+          Compress-Archive -Path "helper-archives/FlClashHelperService.exe", "helper-archives/LICENSE", "helper-archives/HELPER_INFO.txt" -DestinationPath "helper-archives/flclash-helper-x86_64-pc-windows-msvc.zip" -Force
+
+      - name: Upload Windows Helper artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flclash-helper-x86_64-pc-windows-msvc
+          path: helper-archives/flclash-helper-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
+
+  checksums:
+    name: Generate SHA256SUMS.txt
+    needs: [build-concord, build-windows-helper]
+    if: ${{ always() && needs.build-concord.result == 'success' && (needs.build-windows-helper.result == 'success' || needs.build-windows-helper.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist
+          ls -lh
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%P\n' | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt
+        uses: actions/upload-artifact@v4
+        with:
+          name: concord-sha256sums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error

@@ -21,6 +21,122 @@ const NCSI_DOMAINS = ['msftconnecttest.com', 'msftncsi.com'];
 const DEFAULT_EXCLUDES = ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16.0.0/12', '100.64.0.0/10', '224.0.0.0/4', '255.255.255.255/32'];
 const LOOPBACK_RULES = ['DOMAIN,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环', 'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve', 'IP-CIDR6,::1/128,🔁 本机回环,no-resolve'];
 
+export const VALID_ENGINES = ['mihomo', 'concord'];
+export const VALID_HOMEPORT_PROTOCOLS = ['socks5', 'http'];
+export const HOMEPORT_PROXY_NAME = '🏠 静态住宅出口';
+export const HOMEPORT_JUMP_GROUP = '🪜 住宅前置跳板';
+export const DEFAULT_HOMEPORT_GROUPS = ['claude', 'risk', 'captcha', 'pay', 'google', 'ipcheck'];
+export const HOMEPORT_GROUP_DOMAINS = {
+  claude: ['claude.ai', 'anthropic.com', 'claude.com', 'claudeusercontent.com', 'statsigapi.net', 'intercom.io'],
+  risk: ['arkoselabs.com', 'funcaptcha.com', 'datadome.co', 'perimeterx.net', 'px-cdn.net', 'fingerprintjs.com', 'fpjs.io', 'sift.com', 'forter.com'],
+  captcha: ['challenges.cloudflare.com', 'hcaptcha.com', 'recaptcha.net', 'geetest.com', 'turnstile.cloudflare.com'],
+  pay: ['stripe.com', 'stripe.network', 'paypal.com', 'paypalobjects.com', 'paddle.com', 'lemonsqueezy.com', 'adyen.com', 'braintreegateway.com', 'wise.com'],
+  google: ['google.com', 'googleapis.com', 'gstatic.com', 'googleusercontent.com', 'accounts.google.com', 'gemini.google.com', 'aistudio.google.com', 'labs.google'],
+  ipcheck: ['ipinfo.io', 'ipapi.co', 'ip-api.com', 'ip.sb', 'ifconfig.me', 'ipify.org', 'whoer.net', 'browserleaks.com', 'scamalytics.com', 'ipleak.net', 'ping0.cc'],
+  openai: ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'auth0.openai.com'],
+  x: ['x.com', 'twitter.com', 'twimg.com', 't.co'],
+  github: ['github.com', 'githubusercontent.com', 'githubassets.com', 'github.io', 'ghcr.io'],
+};
+
+const RUST_REGEX_ALLOWED_FLAGS = new Set(['i', 'm', 's', 'U', 'u', 'x', 'R', '-']);
+
+export function validateRustRegex(pattern, label = 'regex') {
+  const raw = String(pattern || '').trim();
+  if (!raw) return;
+  // 1) Rust regex 引擎不支持环视 (lookahead/lookbehind) 与反向引用
+  if (/(?<!\\)\(\?[=!<]/.test(raw)) {
+    throw new Error(`${label} 包含 Rust regex 不兼容的环视语法 (lookaround): ${raw}`);
+  }
+  if (/(?<!\\)\\[1-9]\d*/.test(raw) || /(?<!\\)\\k</.test(raw)) {
+    throw new Error(`${label} 包含 Rust regex 不兼容的反向引用语法: ${raw}`);
+  }
+  // 2) 检查内联标志 (?flags) / (?flags:...)，拒绝 (?n) 等 .NET/PCRE 专属标志
+  const inlineFlagRe = /(?<!\\)\(\?([a-zA-Z-]+)(?=[:)])/g;
+  let m;
+  while ((m = inlineFlagRe.exec(raw)) !== null) {
+    const flags = m[1];
+    for (const ch of flags) {
+      if (!RUST_REGEX_ALLOWED_FLAGS.has(ch)) {
+        throw new Error(`${label} 包含 Rust regex 不兼容的内联标志 "(?${flags})": ${raw}`);
+      }
+    }
+  }
+  // 3) 剥离合法 Rust 内联标志后校验基础正则语法（括号匹配等）
+  const stripped = raw
+    .replace(/(?<!\\)\(\?[a-zA-Z-]+:/g, '(?:')
+    .replace(/(?<!\\)\(\?[a-zA-Z-]+\)/g, '');
+  try {
+    // eslint-disable-next-line no-new
+    new RegExp(stripped);
+  } catch (err) {
+    throw new Error(`${label} 正则语法无效 (${err?.message || err}): ${raw}`);
+  }
+}
+
+export function collectHomeportDomains(homeportCfg = {}) {
+  const out = [];
+  const seen = new Set();
+  const add = (d) => {
+    const clean = String(d || '').trim().replace(/^\+?\.?/, '').toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+  for (const g of Array.isArray(homeportCfg.groups) ? homeportCfg.groups : []) {
+    const list = HOMEPORT_GROUP_DOMAINS[String(g || '').trim().toLowerCase()];
+    if (Array.isArray(list)) list.forEach(add);
+  }
+  for (const d of Array.isArray(homeportCfg.custom_domains) ? homeportCfg.custom_domains : []) {
+    add(d);
+  }
+  return out;
+}
+
+export function normalizeHomeportConfig(raw) {
+  const hp = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const enabled = Boolean(hp.enabled);
+  const protocol = String(hp.protocol ?? 'socks5').trim().toLowerCase() || 'socks5';
+  if (!VALID_HOMEPORT_PROTOCOLS.includes(protocol)) {
+    throw new Error(`无效 homeport.protocol: ${hp.protocol}（仅支持 socks5 | http）`);
+  }
+  const server = String(hp.server ?? '').trim();
+  const rawPort = hp.port === undefined || hp.port === null || hp.port === '' ? 0 : Number(hp.port);
+  if (!Number.isInteger(rawPort) || rawPort < 0 || rawPort > 65535) {
+    throw new Error(`无效 homeport.port: ${hp.port}（应为 0..65535 整数）`);
+  }
+  let localPort = null;
+  if (hp.local_port !== undefined && hp.local_port !== null && hp.local_port !== '') {
+    const lp = Number(hp.local_port);
+    if (!Number.isInteger(lp) || lp < 1 || lp > 65535) {
+      throw new Error(`无效 homeport.local_port: ${hp.local_port}（应为 1..65535 整数或 null）`);
+    }
+    localPort = lp;
+  }
+  const dialerProxy = String(hp.dialer_proxy ?? HOMEPORT_JUMP_GROUP).trim() || HOMEPORT_JUMP_GROUP;
+  const groups = Array.isArray(hp.groups)
+    ? [...new Set(hp.groups.map((g) => String(g || '').trim().toLowerCase()).filter(Boolean))]
+    : [...DEFAULT_HOMEPORT_GROUPS];
+  const customDomains = Array.isArray(hp.custom_domains)
+    ? [...new Set(hp.custom_domains.map((d) => String(d || '').trim()).filter(Boolean))]
+    : [];
+  return {
+    enabled,
+    protocol,
+    server,
+    port: rawPort,
+    cred_id: String(hp.cred_id ?? '').trim(),
+    username: String(hp.username ?? ''),
+    password: String(hp.password ?? ''),
+    dialer_proxy: dialerProxy,
+    groups,
+    custom_domains: customDomains,
+    local_port: localPort,
+    block_anthropic_ipv6: hp.block_anthropic_ipv6 !== undefined ? Boolean(hp.block_anthropic_ipv6) : true,
+    force_doh: hp.force_doh !== undefined ? Boolean(hp.force_doh) : true,
+  };
+}
+
 export function getDefaultPaths(explicitDataDir = null) {
   const envDataDir = process.env.HINET_DATA_DIR?.trim() || '';
   const dataDir = path.resolve(explicitDataDir || envDataDir || path.join(APP_HOME, 'data'));
@@ -160,6 +276,8 @@ export function loadRulesFile(rulesPath) {
   const effectivePath = resolveRulesFile(rulesPath);
   if (!fs.existsSync(effectivePath)) throw new Error(`未找到外部规则文件: ${effectivePath}`);
   const parsed = YAML.parse(fs.readFileSync(effectivePath, 'utf8')) || {};
+  const engine = String(parsed.engine ?? 'mihomo').trim().toLowerCase() || 'mihomo';
+  if (!VALID_ENGINES.includes(engine)) throw new Error(`无效 engine: ${parsed.engine}（仅支持 mihomo | concord）`);
   const profileMode = parsed.profile_mode || (String(parsed.overseas_default || 'direct').toLowerCase() === 'direct' ? 'company_direct' : 'cn_anti_gfw');
   if (!['company_direct', 'cn_anti_gfw'].includes(profileMode)) throw new Error(`无效 profile_mode: ${profileMode}`);
   const takeoverMode = parsed.takeover_mode || (parsed.tun?.enable === false ? 'port_only' : 'tun');
@@ -185,8 +303,10 @@ export function loadRulesFile(rulesPath) {
     appListeners = parsed.extra_office_listeners.map((x) => ({ name: String(x?.name || ''), port: Number(x?.port), protocol: 'mixed', target: x?.direct_only ? '🏢 办公内网' : '🏢 办公出口', listen_host: x?.listen_host ? String(x.listen_host).trim() : '', lock_target: Boolean(x?.direct_only), remark: '飞书 / lark-cli 纯办公内网专道' }));
   }
 
+  const homeport = normalizeHomeportConfig(parsed.homeport);
   const rawExcludes = Array.isArray(parsed.tun?.route_exclude_address) ? parsed.tun.route_exclude_address : DEFAULT_EXCLUDES;
   return {
+    engine,
     takeover_mode: takeoverMode, profile_mode: profileMode,
     block_quic_on_proxy: Boolean(parsed.block_quic_on_proxy),
     allow_lan: parsed.allow_lan !== undefined ? Boolean(parsed.allow_lan) : true,
@@ -194,7 +314,8 @@ export function loadRulesFile(rulesPath) {
     listen_host: parsed.listen_host ? String(parsed.listen_host).trim() : '',
     subscriptions, share_links: Array.isArray(parsed.share_links) ? parsed.share_links : [],
     dns: {
-      enhanced_mode: String(parsed.dns?.enhanced_mode || 'redir-host'),
+      // 强制锁定 redir-host，杜绝 fake-ip 静默透传
+      enhanced_mode: 'redir-host',
       respect_rules: parsed.dns?.respect_rules !== false,
       listen: String(parsed.dns?.listen || '127.0.0.1:15353'),
       public_nameservers: parsed.dns?.public_nameservers?.length ? parsed.dns.public_nameservers.map(String) : ['223.5.5.5', '119.29.29.29'],
@@ -221,6 +342,7 @@ export function loadRulesFile(rulesPath) {
       office: Array.isArray(parsed.custom?.office) ? parsed.custom.office.map(String) : [],
     },
     app_listeners: appListeners,
+    homeport,
   };
 }
 
@@ -321,6 +443,98 @@ function readSubscriptionUrlFromCred(credId, fieldName, defaults) {
   return url;
 }
 
+function resolveHomeportWithCred(homeportCfg, defaults) {
+  if (!homeportCfg?.enabled || !homeportCfg.cred_id) return homeportCfg;
+  if (!defaults.agentsRoot) return homeportCfg;
+  const bin = path.join(defaults.agentsRoot, 'skills', 'common', 'hi-runtime', 'bin', 'device-ctx.mjs');
+  if (!fs.existsSync(bin)) return homeportCfg;
+  const resolved = { ...homeportCfg };
+  const readField = (field) => {
+    const res = spawnSync(process.execPath, [bin, 'cred-get', homeportCfg.cred_id, '--field', field], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    return res.status === 0 ? String(res.stdout || '').trim() : '';
+  };
+  if (!resolved.password) {
+    const rawSecret = readField('password') || readField('secret');
+    if (rawSecret) {
+      // 支持整串 URI (socks5://user:pass@host:port) 或 host:port:user:pass 或纯密码
+      if (/^(socks5|http):\/\//i.test(rawSecret)) {
+        try {
+          const u = new URL(rawSecret);
+          if (!resolved.server && u.hostname) resolved.server = u.hostname;
+          if (!resolved.port && u.port) resolved.port = Number(u.port);
+          if (!resolved.username && u.username) resolved.username = decodeURIComponent(u.username);
+          if (!resolved.password && u.password) resolved.password = decodeURIComponent(u.password);
+          const proto = u.protocol.replace(/:$/, '').toLowerCase();
+          if (VALID_HOMEPORT_PROTOCOLS.includes(proto)) resolved.protocol = proto;
+        } catch {
+          resolved.password = rawSecret;
+        }
+      } else {
+        resolved.password = rawSecret;
+      }
+    }
+  }
+  if (!resolved.username) {
+    const u = readField('username');
+    if (u) resolved.username = u;
+  }
+  if (!resolved.server) {
+    const s = readField('server') || readField('host');
+    if (s) resolved.server = s;
+  }
+  if (!resolved.port) {
+    const p = Number(readField('port'));
+    if (Number.isInteger(p) && p >= 1 && p <= 65535) resolved.port = p;
+  }
+  return resolved;
+}
+
+export function assertConcordPathConfined(rawPath, baseDir, label) {
+  const val = String(rawPath || '').trim();
+  if (!val) return;
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, val);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  if (val.includes('..') || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`engine=concord 要求所有运行期路径收敛在工作目录 (${resolvedBase}) 内，拒绝越界路径 ${label}: ${val}`);
+  }
+  // 防符号链接逃逸（若目标或其父目录已存在，则核验 realpath 仍位于 baseDir 真实路径内）
+  try {
+    const realBase = fs.existsSync(resolvedBase) ? fs.realpathSync(resolvedBase) : resolvedBase;
+    const probeTarget = fs.existsSync(resolvedTarget)
+      ? resolvedTarget
+      : (fs.existsSync(path.dirname(resolvedTarget)) ? path.dirname(resolvedTarget) : null);
+    if (probeTarget) {
+      const realTarget = fs.realpathSync(probeTarget);
+      const realRel = path.relative(realBase, realTarget);
+      if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        throw new Error(`engine=concord 拒绝符号链接越界路径 ${label}: ${val} -> ${realTarget}`);
+      }
+    }
+  } catch (err) {
+    if (/engine=concord/.test(err?.message || '')) throw err;
+  }
+}
+
+export function validateNoAdapterNameCollision(cfg, facts, rulesCfg = null) {
+  const adapters = [facts?.officeIf, facts?.publicIf].map((s) => String(s || '').trim()).filter(Boolean);
+  if (adapters.length === 0) return;
+  const adapterMap = new Map(adapters.map((a) => [a.toLowerCase(), a]));
+  const check = (name, source) => {
+    const n = String(name || '').trim();
+    if (!n) return;
+    const hit = adapterMap.get(n.toLowerCase());
+    if (hit) {
+      throw new Error(`${source} 名称 "${n}" 与物理网卡名 "${hit}" 重名冲突（会导致 Concord DNS 路由劫持）`);
+    }
+  };
+  if (rulesCfg?.homeport?.enabled) {
+    check(rulesCfg.homeport.dialer_proxy, 'homeport.dialer_proxy');
+  }
+  for (const p of cfg?.proxies || []) check(p?.name, 'proxy');
+  for (const g of cfg?.['proxy-groups'] || []) check(g?.name, 'proxy-group');
+}
+
 const makeProviderBase = (publicIf, extraOverride = {}) => ({
   'health-check': { enable: true, url: 'https://www.gstatic.com/generate_204', interval: 300, lazy: true },
   override: { 'interface-name': publicIf, udp: true, 'client-fingerprint': 'chrome', ...extraOverride },
@@ -351,6 +565,8 @@ function resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir) {
   const subs = opts.subCred ? [{ id: 'sub-main', enabled: true, cred_id: opts.subCred, field: opts.credField || 'secret', interval: 3600 }] : rulesCfg.subscriptions;
   for (const sub of subs) {
     if (!sub.enabled) continue;
+    if (sub.filter) validateRustRegex(sub.filter, `subscriptions[${sub.id}].filter`);
+    if (sub.exclude_filter) validateRustRegex(sub.exclude_filter, `subscriptions[${sub.id}].exclude_filter`);
     const id = sub.id.replace(/[^a-zA-Z0-9_-]/g, '-');
     const providerPath = path.join(opts.providersDir, `${id}.yaml`);
     const cfgProviderPath = toPortableConfigPath(providerPath, configBaseDir, { prefixDot: true });
@@ -401,14 +617,28 @@ function buildIngressSection(opts, rulesCfg) {
   const listeners = [{ name: 'office-mixed', type: 'mixed', port: effectiveOfficePort, listen: listenHost, rule: 'office-subrule' }];
   const subRules = { 'office-subrule': [...LOOPBACK_RULES, 'MATCH,🏢 办公出口'] };
 
+  const usedPorts = new Set([effectiveOfficePort]);
   for (const item of rulesCfg.app_listeners || []) {
     const basePort = Number(item?.port);
     if (!item?.name || !Number.isInteger(basePort) || basePort < 1 || basePort > 65535) continue;
     const p = applyPortOffset(basePort, offset);
-    if (p === effectiveOfficePort) continue;
+    if (usedPorts.has(p)) continue;
+    usedPorts.add(p);
     const subName = `app-${String(item.name).replace(/[^a-zA-Z0-9_-]/g, '-')}`;
     listeners.push({ name: String(item.name), type: item.protocol || 'mixed', port: p, listen: item.listen_host ? String(item.listen_host).trim() : listenHost, rule: subName });
     subRules[subName] = [...LOOPBACK_RULES, `MATCH,${item.target || '🏢 办公内网'}`];
+  }
+  // Homeport 可选 P2 专口（如 local_port: 10830 -> homeport-10830，受 portOffset 联动）
+  const hp = rulesCfg.homeport;
+  if (hp?.enabled && Number.isInteger(hp.local_port) && hp.local_port >= 1 && hp.local_port <= 65535) {
+    const hpPort = applyPortOffset(hp.local_port, offset);
+    if (!usedPorts.has(hpPort)) {
+      usedPorts.add(hpPort);
+      const hpName = `homeport-${hp.local_port}`;
+      const hpSubName = `app-${hpName}`;
+      listeners.push({ name: hpName, type: 'mixed', port: hpPort, listen: listenHost, rule: hpSubName });
+      subRules[hpSubName] = [...LOOPBACK_RULES, `MATCH,${HOMEPORT_PROXY_NAME}`];
+    }
   }
   return {
     allowLan,
@@ -431,15 +661,29 @@ function buildIngressSection(opts, rulesCfg) {
 function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen, configBaseDir) {
   const isAntiGfw = rulesCfg.profile_mode === 'cn_anti_gfw';
   const allOfficeDomains = [...rulesCfg.office_domains, ...rulesCfg.feishu_domains].map((d) => String(d || '').trim().replace(/^\+?\.?/, '')).filter(Boolean);
+  const officeDomainSet = new Set(allOfficeDomains.map((d) => d.toLowerCase()));
+  const hp = rulesCfg.homeport;
+  const homeportDomains = hp?.enabled
+    ? collectHomeportDomains(hp).filter((d) => !officeDomainSet.has(d) && !allOfficeDomains.some((od) => matchDomainSuffix(d, od)))
+    : [];
+
   const publicDns = rulesCfg.dns.public_nameservers.map((ip) => `${ip}#${facts.publicIf}`);
   const officeDns = facts.degradedSingleNic ? [] : facts.officeDns.map((ip) => `${ip}#${facts.officeIf}`);
   // 办公 DNS 不可用时 fail-closed：办公/飞书域名直接返回 REFUSED，绝不回退公共 DNS 造成内网域名外泄
   const policyDns = officeDns.length > 0 ? officeDns : ['rcode://refused'];
   const proxyDns = rulesCfg.dns.proxy_nameservers.map((u) => `${u}#${(isAntiGfw && hasProviders) ? '⚡ 自动测速' : '🚀 海外代理'}`);
+  const homeportDohDns = rulesCfg.dns.proxy_nameservers.map((u) => `${u}#${hasProviders ? (hp?.dialer_proxy || HOMEPORT_JUMP_GROUP) : '🚀 海外代理'}`);
 
   const nameserverPolicy = {};
   for (const d of allOfficeDomains) nameserverPolicy[`+.${d}`] = [...policyDns];
   for (const d of NCSI_DOMAINS) nameserverPolicy[`+.${d}`] = [...publicDns];
+  // Homeport force_doh：即使在 company_direct 模式下也将住宅域名注入无污染 DoH，且绝不覆盖办公/飞书域
+  if (hp?.enabled && hp.force_doh) {
+    for (const d of homeportDomains) {
+      const key = `+.${d}`;
+      if (!nameserverPolicy[key]) nameserverPolicy[key] = [...homeportDohDns];
+    }
+  }
   nameserverPolicy['rule-set:cn-domain'] = [...publicDns];
   nameserverPolicy['rule-set:private-domain'] = [...publicDns];
   if (isAntiGfw && hasProviders) nameserverPolicy['rule-set:gfw'] = [...proxyDns];
@@ -465,6 +709,8 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
     'IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve',
     'IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve',
     ...allOfficeDomains.map((d) => `DOMAIN-SUFFIX,${d},🏢 办公内网`),
+    // P5 Homeport 链式住宅分层：紧随办公/飞书域之后、gfw/cn-domain 之前，不含 IP-ASN
+    ...homeportDomains.map((d) => `DOMAIN-SUFFIX,${d},${HOMEPORT_PROXY_NAME}`),
     'RULE-SET,private-domain,🏠 本地局域网',
     ...(rulesCfg.block_quic_on_proxy ? ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'] : []),
     ...(isAntiGfw ? ['RULE-SET,gfw,🚀 海外代理'] : []),
@@ -489,10 +735,10 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
     'fallback-filter': { geoip: true, 'geoip-code': 'CN', ipcidr: ['240.0.0.0/4', '0.0.0.0/32'] },
     'nameserver-policy': nameserverPolicy,
   };
-  return { dns, sniffer, ruleProviders, rules };
+  return { dns, sniffer, ruleProviders, rules, homeportDomainCount: homeportDomains.length };
 }
 
-function buildEgressSection(facts, rulesCfg, proxyProviders) {
+function buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport = null) {
   const proxies = [
     { name: '🔁 本机回环', type: 'direct' },
     { name: '🏠 本地局域网', type: 'direct', 'interface-name': facts.publicIf },
@@ -509,6 +755,29 @@ function buildEgressSection(facts, rulesCfg, proxyProviders) {
         { name: '🛡️ 故障转移', type: 'fallback', use: providerIds, url: 'https://www.gstatic.com/generate_204', interval: 300 },
       ]
     : [{ name: '🚀 海外代理', type: 'select', proxies: ['🌐 互联网直连'] }];
+
+  const hp = resolvedHomeport || rulesCfg.homeport;
+  if (hp?.enabled) {
+    // 前置跳板策略组：仅代理链节点，严禁包含 🌐 互联网直连 与 🏠 静态住宅出口
+    proxyGroups.push(
+      hasProviders
+        ? { name: HOMEPORT_JUMP_GROUP, type: 'select', proxies: ['⚡ 自动测速', '🛡️ 故障转移'], use: providerIds }
+        : { name: HOMEPORT_JUMP_GROUP, type: 'select', proxies: ['🚀 海外代理'] },
+    );
+    // 静态住宅出口节点：使用 dialer-proxy，绝不叠加 interface-name
+    const hpNode = {
+      name: HOMEPORT_PROXY_NAME,
+      type: hp.protocol,
+      server: hp.server,
+      port: Number(hp.port),
+      ...(hp.username ? { username: hp.username } : {}),
+      ...(hp.password ? { password: hp.password } : {}),
+      ...(hp.protocol === 'socks5' ? { udp: true } : {}),
+      'dialer-proxy': hp.dialer_proxy || HOMEPORT_JUMP_GROUP,
+    };
+    proxies.push(hpNode);
+  }
+
   // 办公网卡离线时办公出口只指向故障拒绝节点，避免办公/飞书流量静默滑落到 NET 公网出口
   proxyGroups.push({ name: '🏢 办公出口', type: 'select', proxies: facts.degradedSingleNic ? ['🏢 办公内网'] : ['🏢 办公内网', '🌐 互联网直连'] });
   return { proxies, proxyGroups };
@@ -563,6 +832,13 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
   const officeDegraded = Boolean(facts.degradedSingleNic);
   const officeDns = (!officeDegraded && facts.officeDns?.length > 0) ? `${facts.officeDns[0]}#${facts.officeIf}` : 'rcode://refused';
   const proxyDns = `${rulesCfg.dns.proxy_nameservers[0]}#${rulesCfg.profile_mode === 'cn_anti_gfw' ? '⚡ 自动测速' : '🚀 海外代理'}`;
+  const hp = rulesCfg.homeport;
+  const homeportDns = hp?.force_doh
+    ? `${rulesCfg.dns.proxy_nameservers[0]}#${hp.dialer_proxy || HOMEPORT_JUMP_GROUP}`
+    : proxyDns;
+  const homeportDomains = hp?.enabled
+    ? collectHomeportDomains(hp).filter((d) => !officeDomains.some((od) => matchDomainSuffix(d, od)))
+    : [];
   const sniffSkipped = isDomain && ([...(rulesCfg.sniffer?.skip_domains || []), ...NCSI_DOMAINS].some((d) => matchDomainSuffix(target, d)));
   const hit = (layer, matchedRule, outboundGroup, effectiveInterface, dnsUpstream, explanation, skip = sniffSkipped) => ({ layer, matchedRule, outboundGroup, effectiveInterface, dnsUpstream, sniffSkipped: skip, explanation, normalizedTarget: target, officeDegraded });
   const officeHit = (layer, matchedRule, group, explanation) => (officeDegraded
@@ -581,13 +857,17 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
     }
   }
   if (inPort) {
+    const isHpPort = Boolean(hp?.enabled && hp.local_port && Number(hp.local_port) === inPort);
     const app = inPort === 17820 ? null : (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
-    if (inPort === 17820 || app) {
+    if (inPort === 17820 || app || isHpPort) {
       if (isLoopbackTarget(target, isDomain, isIp)) return hit('P2', 'SUB-RULE,LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, `命中 P2 入口专道 :${inPort} 回环规则。`);
       if (inPort === 17820) return officeHit('P2', `LISTENER,office-mixed:${inPort}`, '🏢 办公出口', `命中 P2 入口专道 :${inPort} (office-mixed)。`);
-      const isOff = app.target.includes('办公');
-      if (isOff) return officeHit('P2', `LISTENER,${app.name}:${inPort}`, app.target, `命中 P2 入口专道 :${inPort} (${app.name})。`);
-      return hit('P2', `LISTENER,${app.name}:${inPort}`, app.target, facts.publicIf, publicDns, `命中 P2 入口专道 :${inPort} (${app.name})。`);
+      if (app) {
+        const isOff = app.target.includes('办公');
+        if (isOff) return officeHit('P2', `LISTENER,${app.name}:${inPort}`, app.target, `命中 P2 入口专道 :${inPort} (${app.name})。`);
+        return hit('P2', `LISTENER,${app.name}:${inPort}`, app.target, facts.publicIf, publicDns, `命中 P2 入口专道 :${inPort} (${app.name})。`);
+      }
+      return hit('P2', `LISTENER,homeport-${inPort}:${inPort}`, HOMEPORT_PROXY_NAME, facts.publicIf, homeportDns, `命中 P2 Homeport 住宅专口 :${inPort}。`);
     }
   }
   if (processName) {
@@ -607,6 +887,8 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
   if (isIp && (matchIpv4Cidr(target, '10.0.0.0/8') || matchIpv4Cidr(target, '172.16.0.0/12'))) return officeHit('P5', 'IP-CIDR,10.0.0.0/8|172.16.0.0/12,🏢 办公内网,no-resolve', '🏢 办公内网', '命中 P5 企业办公私网段。');
   const offDom = isDomain ? officeDomains.find((d) => matchDomainSuffix(target, d)) : null;
   if (offDom) return officeHit('P5', `DOMAIN-SUFFIX,${offDom},🏢 办公内网`, '🏢 办公内网', '命中 P5 海信/飞书企业域。');
+  const hpDom = (hp?.enabled && isDomain) ? homeportDomains.find((d) => matchDomainSuffix(target, d)) : null;
+  if (hpDom) return hit('P5', `DOMAIN-SUFFIX,${hpDom},${HOMEPORT_PROXY_NAME}`, HOMEPORT_PROXY_NAME, facts.publicIf, homeportDns, `命中 P5 Homeport 链式住宅风控域 (${hpDom})。`);
   if (rulesCfg.block_quic_on_proxy && protocol === 'udp' && dstPort === 443) return hit('P5', 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT', 'REJECT', 'none', publicDns, '命中 P5 block_quic_on_proxy 拦截 UDP 443。');
   if (isDomain && (target.endsWith('.cn') || ['baidu.com', 'qq.com', 'taobao.com', 'aliyun.com', '163.com'].some((d) => matchDomainSuffix(target, d)))) return hit('P5', 'RULE-SET,cn-domain,🌐 互联网直连', '🌐 互联网直连', facts.publicIf, publicDns, '命中 P5 国内域名规则集 (cn-domain.mrs)。');
   if (rulesCfg.profile_mode === 'cn_anti_gfw' && isDomain && ['google.com', 'github.com', 'youtube.com', 'openai.com', 'googleapis.com'].some((d) => matchDomainSuffix(target, d))) return hit('P5', 'RULE-SET,gfw,🚀 海外代理', '🚀 海外代理', facts.publicIf, proxyDns, '命中 P5 海外 GFW 规则集 (gfw.mrs)。');
@@ -618,11 +900,17 @@ export async function generateConfig(opts) {
   const configBaseDir = opts.workDir || opts.dataDir || defaults.dataDir;
   const rulesCfg = loadRulesFile(opts.rulesFile);
   const facts = opts.facts || await loadNetworkFactsAsync(opts, defaults);
+  // 校验所有订阅正则（即使被 --no-sub 跳过也校验配置合法性）
+  for (const sub of rulesCfg.subscriptions || []) {
+    if (sub.filter) validateRustRegex(sub.filter, `subscriptions[${sub.id}].filter`);
+    if (sub.exclude_filter) validateRustRegex(sub.exclude_filter, `subscriptions[${sub.id}].exclude_filter`);
+  }
   const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir);
   const hasProviders = Object.keys(proxyProviders).length > 0;
+  const resolvedHomeport = resolveHomeportWithCred(rulesCfg.homeport, defaults);
   const ing = buildIngressSection(opts, rulesCfg);
   const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen, configBaseDir);
-  const eg = buildEgressSection(facts, rulesCfg, proxyProviders);
+  const eg = buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport);
 
   const hasProcessRules = (rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0;
   const effectiveUiDir = toPortableConfigPath(opts.uiDir, configBaseDir, { prefixDot: false });
@@ -635,16 +923,32 @@ export async function generateConfig(opts) {
     ...(hasProviders ? { 'proxy-providers': proxyProviders } : {}),
     'rule-providers': rd.ruleProviders, proxies: eg.proxies, 'proxy-groups': eg.proxyGroups, rules: rd.rules,
   };
-  const header = `# HiNetManager v4.0 (GPL-3.0) - 原生 Providers + P1–P6 分流 + 防 DNS 泄漏\n# platform=${opts.platform} takeover_mode=${rulesCfg.takeover_mode} profile_mode=${rulesCfg.profile_mode} office_if=${facts.officeIf} public_if=${facts.publicIf} degradedSingleNic=${facts.degradedSingleNic}\n`;
+
+  // 安全护栏 1：代理/策略组名不得与物理网卡重名
+  validateNoAdapterNameCollision(cfg, facts, rulesCfg);
+
+  // 安全护栏 2：engine === 'concord' 时所有运行期路径必须收敛在 configBaseDir 内且无越界/符号链接逃逸
+  if (rulesCfg.engine === 'concord') {
+    assertConcordPathConfined(cfg['external-ui'], configBaseDir, 'external-ui');
+    for (const [id, rp] of Object.entries(cfg['rule-providers'] || {})) {
+      assertConcordPathConfined(rp?.path, configBaseDir, `rule-providers.${id}.path`);
+    }
+    for (const [id, pp] of Object.entries(cfg['proxy-providers'] || {})) {
+      assertConcordPathConfined(pp?.path, configBaseDir, `proxy-providers.${id}.path`);
+    }
+  }
+
+  const header = `# HiNetManager v5.0 (GPL-3.0) - 双引擎(${rulesCfg.engine}) + 原生 Providers + P1–P6 分流 + Homeport + 防 DNS 泄漏\n# engine=${rulesCfg.engine} platform=${opts.platform} takeover_mode=${rulesCfg.takeover_mode} profile_mode=${rulesCfg.profile_mode} office_if=${facts.officeIf} public_if=${facts.publicIf} degradedSingleNic=${facts.degradedSingleNic}\n`;
   const yamlText = `${header}${YAML.stringify(cfg, { lineWidth: 0 })}`;
   const summary = {
-    ok: true, out: opts.out || null, platform: opts.platform, takeoverMode: rulesCfg.takeover_mode, profileMode: rulesCfg.profile_mode,
+    ok: true, out: opts.out || null, engine: rulesCfg.engine, platform: opts.platform, takeoverMode: rulesCfg.takeover_mode, profileMode: rulesCfg.profile_mode,
     officeIf: facts.officeIf, publicIf: facts.publicIf, degradedSingleNic: Boolean(facts.degradedSingleNic), officeFailClosed: Boolean(facts.degradedSingleNic),
     controller: cfg['external-controller'], mixedPort: cfg['mixed-port'], officePort: cfg.listeners?.[0]?.port || opts.portOffice,
     portOffset: Number(opts.portOffset) || 0, forceDisableTun: Boolean(opts.forceDisableTun), uiDir: opts.uiDir, tunEnabled: Boolean(cfg.tun?.enable),
     providerCount: Object.keys(proxyProviders).length, providerIds: Object.keys(proxyProviders), providerErrors,
     ruleProviderCount: Object.keys(cfg['rule-providers'] || {}).length, proxyCount: cfg.proxies.length, groupCount: cfg['proxy-groups'].length,
     ruleCount: cfg.rules.length, policyCount: Object.keys(cfg.dns['nameserver-policy'] || {}).length,
+    homeportEnabled: Boolean(rulesCfg.homeport?.enabled), homeportDomainCount: rd.homeportDomainCount || 0,
   };
   if (opts.out) {
     atomicWriteFileSync(opts.out, yamlText);

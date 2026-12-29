@@ -1,20 +1,45 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import YAML from 'yaml';
 import { HINET_SCHEMA } from './schema.mjs';
-import { applyPortOffset, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
 import {
-  atomicWriteFileSync, cmdDoctor, cmdRollback, getRuntimePaths, listSnapshots, readSinglePidFile,
-  resolveBinaryPath, runDryRun, safeApplyAndReload, withConfigLock,
+  applyPortOffset, collectHomeportDomains, generateConfig, getDefaultPaths, HOMEPORT_JUMP_GROUP,
+  HOMEPORT_PROXY_NAME, loadNetworkFacts, loadNetworkFactsAsync, loadRulesFile,
+  normalizeHomeportConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
+  simulateTraffic, VALID_ENGINES, validateRustRegex,
+} from './core/config.mjs';
+import {
+  atomicWriteFileSync, cmdDoctor, cmdRollback, cmdStart, cmdStop, getRuntimePaths, listSnapshots,
+  readSinglePidFile, resolveBinaryPath, runDryRun, safeApplyAndReload, withConfigLock,
 } from './core/lifecycle.mjs';
+import { execFileAsync } from './core/sys.mjs';
 import { evaluateOfflineCases, loadRoutingCases, probeSingleTarget, runLiveProbes } from './verify-routing-cases.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const HUB_UI_DIR = path.join(__dirname, 'hub-ui');
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8' };
+const HUB_UI_LEGACY_DIR = path.join(__dirname, 'hub-ui');
+const HUB_UI_NEXT_DIR = path.join(__dirname, 'hub-ui-next', 'dist');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
 
 const sendJson = (res, status, obj) => {
   const body = JSON.stringify(obj);
@@ -55,12 +80,24 @@ function sanitizeRulesForClient(cfg) {
     interval: s.interval || 3600, prefix: s.prefix || '',
     filter: s.filter || '', exclude_filter: s.exclude_filter || '',
   }));
+  if (safe.homeport && typeof safe.homeport === 'object') {
+    const rawPwd = String(safe.homeport.password || '');
+    const hasPassword = rawPwd.length > 0;
+    delete safe.homeport.password;
+    safe.homeport.hasPassword = hasPassword;
+    safe.homeport.passwordMasked = hasPassword ? '••••••••' : '';
+  }
   return safe;
 }
 
 export function mergeEditableRules(existingRaw, patch) {
   const next = structuredClone(existingRaw || {});
-  for (const k of ['takeover_mode', 'profile_mode', 'block_quic_on_proxy', 'allow_lan', 'listen_host', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
+  if (patch.engine !== undefined) {
+    const eng = String(patch.engine || '').trim().toLowerCase();
+    if (!VALID_ENGINES.includes(eng)) throw new Error(`无效 engine: ${patch.engine}（仅支持 mihomo | concord）`);
+    next.engine = eng;
+  }
+  for (const k of ['takeover_mode', 'profile_mode', 'office_if', 'public_if', 'block_quic_on_proxy', 'allow_lan', 'listen_host', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
   for (const k of ['custom', 'dns', 'sniffer', 'tun']) {
@@ -73,6 +110,22 @@ export function mergeEditableRules(existingRaw, patch) {
       }
     }
   }
+  if (patch.homeport !== undefined) {
+    if (!patch.homeport || typeof patch.homeport !== 'object' || Array.isArray(patch.homeport)) {
+      throw new Error('homeport 必须为对象');
+    }
+    const prevHp = existingRaw?.homeport && typeof existingRaw.homeport === 'object' ? existingRaw.homeport : {};
+    const mergedHp = { ...prevHp, ...patch.homeport };
+    // 密码留空（空串 / undefined / null）不覆盖已有密码
+    if (patch.homeport.password === '' || patch.homeport.password === undefined || patch.homeport.password === null) {
+      mergedHp.password = String(prevHp.password || '');
+    } else {
+      mergedHp.password = String(patch.homeport.password);
+    }
+    delete mergedHp.hasPassword;
+    delete mergedHp.passwordMasked;
+    next.homeport = normalizeHomeportConfig(mergedHp);
+  }
   for (const k of ['office_domains', 'feishu_domains', 'bypass_processes', 'office_processes', 'share_links']) {
     if (Array.isArray(next[k])) next[k] = cleanList(next[k]);
   }
@@ -80,6 +133,8 @@ export function mergeEditableRules(existingRaw, patch) {
     for (const b of ['direct', 'proxy', 'office']) if (Array.isArray(next.custom[b])) next.custom[b] = cleanList(next.custom[b]);
   }
   if (next.dns && typeof next.dns === 'object') {
+    // 锁定 dns.enhanced_mode 为 redir-host，杜绝 fake-ip 写入
+    next.dns.enhanced_mode = 'redir-host';
     if (next.dns.public_nameservers !== undefined) {
       next.dns.public_nameservers = cleanList(next.dns.public_nameservers);
       if (next.dns.public_nameservers.length === 0) throw new Error('dns.public_nameservers 至少保留 1 项非空 DNS');
@@ -122,6 +177,10 @@ export function mergeEditableRules(existingRaw, patch) {
       const prev = oldMap.get(s.id) || {};
       const rawInt = (s.interval === undefined || s.interval === null || s.interval === '') ? 3600 : Number(s.interval);
       if (!Number.isInteger(rawInt) || rawInt < 60) throw new Error(`订阅 ${s.id || ''} interval 必须为 >= 60 的整数（当前: ${s.interval}）`);
+      const filterVal = s.filter !== undefined ? String(s.filter).trim() : String(prev.filter || '').trim();
+      const excludeVal = s.exclude_filter !== undefined ? String(s.exclude_filter).trim() : String(prev.exclude_filter || '').trim();
+      if (filterVal) validateRustRegex(filterVal, `subscriptions[${s.id || 'sub'}].filter`);
+      if (excludeVal) validateRustRegex(excludeVal, `subscriptions[${s.id || 'sub'}].exclude_filter`);
       const newUrl = s.url !== undefined ? String(s.url).trim() : '';
       const newCredId = s.cred_id !== undefined ? String(s.cred_id).trim() : '';
       const useCred = s.sourceType === 'cred' || (!s.sourceType && Boolean(newCredId) && !newUrl) || (!s.sourceType && s.cred_id === undefined && !newUrl && Boolean(prev.cred_id));
@@ -130,8 +189,8 @@ export function mergeEditableRules(existingRaw, patch) {
         id: String(s.id || 'sub-1'), name: String(s.name || s.id || '订阅').trim() || String(s.id || '订阅'), enabled: s.enabled !== false,
         interval: rawInt,
         ...(s.prefix !== undefined ? (String(s.prefix).trim() ? { prefix: String(s.prefix) } : {}) : (prev.prefix ? { prefix: String(prev.prefix) } : {})),
-        ...(s.filter !== undefined ? (String(s.filter).trim() ? { filter: String(s.filter).trim() } : {}) : (prev.filter ? { filter: String(prev.filter) } : {})),
-        ...(s.exclude_filter !== undefined ? (String(s.exclude_filter).trim() ? { exclude_filter: String(s.exclude_filter).trim() } : {}) : (prev.exclude_filter ? { exclude_filter: String(prev.exclude_filter) } : {})),
+        ...(filterVal ? { filter: filterVal } : {}),
+        ...(excludeVal ? { exclude_filter: excludeVal } : {}),
       };
       if (useUrl) {
         const finalUrl = newUrl || String(prev.url || '').trim();
@@ -226,14 +285,110 @@ function readRuntimeDnsSummary(configFile) {
     if (!configFile || !fs.existsSync(configFile)) return null;
     const parsed = YAML.parse(fs.readFileSync(configFile, 'utf8')) || {};
     const dns = parsed.dns || {};
+    const policy = dns['nameserver-policy'];
+    const policyCount = policy && typeof policy === 'object' && !Array.isArray(policy) ? Object.keys(policy).length : 0;
     return {
       enhancedMode: dns['enhanced-mode'] || null, respectRules: Boolean(dns['respect-rules']),
       directNameserverPresent: Object.prototype.hasOwnProperty.call(dns, 'direct-nameserver'),
       directNameserverRemoved: !Object.prototype.hasOwnProperty.call(dns, 'direct-nameserver'),
       fallbackCount: Array.isArray(dns.fallback) ? dns.fallback.length : 0,
+      policyCount,
       listen: dns.listen || null,
     };
   } catch { return null; }
+}
+
+function computeConfigDiff(prevObj = {}, nextObj = {}) {
+  const diff = [];
+  const keys = ['engine', 'takeover_mode', 'profile_mode', 'allow_lan', 'block_quic_on_proxy', 'listen_host', 'tun', 'dns', 'sniffer', 'homeport', 'subscriptions', 'share_links', 'app_listeners', 'custom', 'office_domains', 'feishu_domains', 'office_processes', 'bypass_processes'];
+  for (const k of keys) {
+    const a = JSON.stringify(prevObj?.[k] ?? null);
+    const b = JSON.stringify(nextObj?.[k] ?? null);
+    if (a !== b) diff.push({ field: k, changed: true });
+  }
+  return diff;
+}
+
+async function listNetworkAdaptersInfo(genOpts) {
+  const facts = await loadNetworkFactsAsync({ ...genOpts, skipAdapterProbe: true });
+  const adapters = [];
+  if (process.platform === 'win32') {
+    const up = await probeWindowsUpAdaptersAsync();
+    for (const name of up || []) {
+      const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
+        ? 'office'
+        : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun/i.test(name) ? 'tun' : 'other'));
+      adapters.push({ name, status: 'Up', role });
+    }
+  } else {
+    const ifaces = os.networkInterfaces() || {};
+    for (const [name, list] of Object.entries(ifaces)) {
+      const ipv4 = (list || []).find((x) => x.family === 'IPv4' && !x.internal)?.address || (list || []).find((x) => x.family === 'IPv4')?.address || '';
+      const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
+        ? 'office'
+        : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/tun|meta/i.test(name) ? 'tun' : 'other'));
+      adapters.push({ name, status: 'Up', ...(ipv4 ? { ipv4 } : {}), role });
+    }
+  }
+  return {
+    ok: true,
+    adapters,
+    officeIf: facts.officeIf,
+    publicIf: facts.publicIf,
+    degradedSingleNic: Boolean(facts.degradedSingleNic),
+    officeDns: facts.officeDns || [],
+  };
+}
+
+async function listCredentialsMetadata(rulesCfg, dataDir = null) {
+  const byId = new Map();
+  const upsert = (id, meta = {}) => {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return;
+    const prev = byId.get(cleanId) || { id: cleanId, label: cleanId, category: 'credential', fields: [], maskedHint: '' };
+    const fields = [...new Set([...(prev.fields || []), ...(Array.isArray(meta.fields) ? meta.fields : [])])];
+    // 严格白名单字段，绝不透传 secret/password/token/value/url
+    byId.set(cleanId, {
+      id: cleanId,
+      label: String(meta.label || prev.label || cleanId),
+      category: String(meta.category || prev.category || 'credential'),
+      fields,
+      maskedHint: String(meta.maskedHint || prev.maskedHint || `cred:${cleanId}`),
+    });
+  };
+  for (const sub of rulesCfg?.subscriptions || []) {
+    if (sub?.cred_id) upsert(sub.cred_id, { label: sub.name || sub.cred_id, category: 'subscription', fields: [sub.field || 'secret'] });
+  }
+  if (rulesCfg?.homeport?.cred_id) {
+    upsert(rulesCfg.homeport.cred_id, { label: `Homeport (${rulesCfg.homeport.cred_id})`, category: 'homeport', fields: ['username', 'password'] });
+  }
+  // 可选只读枚举 device-ctx 元数据列表（绝不读取明文 secret）
+  const defaults = getDefaultPaths(dataDir);
+  if (defaults.agentsRoot) {
+    const bin = path.join(defaults.agentsRoot, 'skills', 'common', 'hi-runtime', 'bin', 'device-ctx.mjs');
+    if (fs.existsSync(bin)) {
+      const res = await execFileAsync(process.execPath, [bin, 'cred-list', '--json'], { timeout: 3000 });
+      if (res.ok && res.stdout.trim()) {
+        try {
+          const parsed = JSON.parse(res.stdout.trim());
+          const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.credentials) ? parsed.credentials : (Array.isArray(parsed?.items) ? parsed.items : []));
+          for (const item of rows) {
+            if (!item || typeof item !== 'object') continue;
+            const cid = item.id || item.cred_id || item.name;
+            if (!cid) continue;
+            const fieldNames = Array.isArray(item.fields) ? item.fields.map(String) : [];
+            upsert(cid, {
+              label: item.label || item.description || cid,
+              category: item.category || item.type || 'device-ctx',
+              fields: fieldNames,
+              maskedHint: `device-ctx:${cid}`,
+            });
+          }
+        } catch {}
+      }
+    }
+  }
+  return [...byId.values()];
 }
 
 export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = getRuntimePaths(), genOpts = parseGenArgs([]), rulesFile: explicitRulesFile = null, ctlAddr = '127.0.0.1:19090', secret = '' } = {}) {
@@ -290,11 +445,12 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const kernelReachable = Boolean(ver);
       const snap = doctorCache.peek();
       return sendJson(res, 200, {
-        ok: true, sandbox: rt.sandbox, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
         allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
+        homeportEnabled: Boolean(rulesCfg.homeport?.enabled),
         kernelReachable,
         doctorSummary: { ok: snap.doctor ? snap.doctor.ok : null, pending: snap.pending, updatedAt: snap.updatedAt, durationMs: snap.durationMs, issues: snap.doctor?.issues || [] },
-        status: { running: Boolean(pidState?.alive || kernelReachable), pid: pidState?.alive ? pidState.pid : null, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}` },
+        status: { running: Boolean(pidState?.alive || kernelReachable), pid: pidState?.alive ? pidState.pid : null, engine: rulesCfg.engine, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}`, ...(secret ? { secret } : {}) },
         kernel: { version: ver },
       });
     },
@@ -305,14 +461,21 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const { ver = null, proxies = null, pProv = null, rProv = null } = snapData || {};
       const snap = doctorCache.peek();
       return sendJson(res, 200, {
-        ok: true, sandbox: rt.sandbox, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
         tun_stack: rulesCfg.tun?.stack || 'mixed', allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
+        homeportEnabled: Boolean(rulesCfg.homeport?.enabled),
         runtimeDnsSummary: readRuntimeDnsSummary(rt.configFile),
         doctorSummary: { ok: snap.doctor ? snap.doctor.ok : null, pending: snap.pending, updatedAt: snap.updatedAt, durationMs: snap.durationMs, issues: snap.doctor?.issues || [] },
         doctor: snap.doctor,
-        status: { running: Boolean(pidState?.alive || ver), pid: pidState?.alive ? pidState.pid : null, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}` },
-        kernel: { version: ver, overseasNow: proxies?.proxies?.['🚀 海外代理']?.now || null, officeNow: proxies?.proxies?.['🏢 办公出口']?.now || null, proxies: proxies?.proxies || {}, proxyProviders: pProv?.providers || {}, ruleProviders: rProv?.providers || {} },
+        status: { running: Boolean(pidState?.alive || ver), pid: pidState?.alive ? pidState.pid : null, engine: rulesCfg.engine, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}`, ...(secret ? { secret } : {}) },
+        kernel: { version: ver, overseasNow: proxies?.proxies?.['🚀 海外代理']?.now || null, officeNow: proxies?.proxies?.['🏢 办公出口']?.now || null, homeportNow: proxies?.proxies?.[HOMEPORT_JUMP_GROUP]?.now || null, proxies: proxies?.proxies || {}, proxyProviders: pProv?.providers || {}, ruleProviders: rProv?.providers || {} },
       });
+    },
+    'GET /api/network/adapters': async (_req, res) => sendJson(res, 200, await listNetworkAdaptersInfo(genOpts)),
+    'GET /api/credentials/list': async (_req, res) => {
+      const rulesCfg = loadRulesFile(rulesFile);
+      const credentials = await listCredentialsMetadata(rulesCfg, rt.dataDir);
+      return sendJson(res, 200, { ok: true, credentials });
     },
     'GET /api/config': async (_req, res) => sendJson(res, 200, { ok: true, config: sanitizeRulesForClient(loadRulesFile(rulesFile)) }),
     'POST /api/config/dry-run': async (req, res) => {
@@ -322,13 +485,204 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       fs.mkdirSync(rt.tmpDir, { recursive: true });
       const readablePath = resolveRulesFile(rulesFile);
       const prev = readablePath && fs.existsSync(readablePath) ? YAML.parse(fs.readFileSync(readablePath, 'utf8')) || {} : {};
-      atomicWriteFileSync(tmpRules, YAML.stringify(mergeEditableRules(prev, patch), { lineWidth: 0 }));
-      try { return sendJson(res, 200, await runDryRun({ ...genOpts, rulesFile: tmpRules }, resolveBinaryPath(null), rt, { sandbox: !rt.sandbox })); }
-      finally { if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true }); }
+      const merged = mergeEditableRules(prev, patch);
+      const diff = computeConfigDiff(prev, merged);
+      const targetEngine = merged.engine || 'mihomo';
+      atomicWriteFileSync(tmpRules, YAML.stringify(merged, { lineWidth: 0 }));
+      try {
+        const dryRes = await runDryRun({ ...genOpts, rulesFile: tmpRules }, resolveBinaryPath(null, targetEngine), rt, { sandbox: !rt.sandbox });
+        return sendJson(res, 200, { ...dryRes, engine: dryRes.engine || targetEngine, warnings: dryRes.warnings || [], diff });
+      } finally {
+        if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true });
+      }
     },
     'POST /api/config/apply': async (req, res) => {
       const body = await readBody(req);
       return sendJson(res, 200, await runApply(body.config && typeof body.config === 'object' ? body.config : body, 'ui-apply'));
+    },
+    'POST /api/engine': async (req, res) => {
+      const body = await readBody(req);
+      const targetEngine = String(body.engine || '').trim().toLowerCase();
+      const dryRunOnly = Boolean(body.dryRunOnly);
+      if (!VALID_ENGINES.includes(targetEngine)) {
+        return sendJson(res, 400, { ok: false, error: `无效 engine: ${body.engine}（仅支持 mihomo | concord）` });
+      }
+      const readablePath = resolveRulesFile(rulesFile);
+      const prevRaw = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
+      const prevObj = YAML.parse(prevRaw || '{}') || {};
+      const merged = mergeEditableRules(prevObj, { engine: targetEngine });
+      const tmpRules = path.join(rt.tmpDir, `engine-check-${process.pid}-${Date.now()}.yaml`);
+      fs.mkdirSync(rt.tmpDir, { recursive: true });
+      atomicWriteFileSync(tmpRules, YAML.stringify(merged, { lineWidth: 0 }));
+      try {
+        let binPath = null;
+        try { binPath = resolveBinaryPath(null, targetEngine); } catch {}
+        if (!binPath) {
+          // 仍先验证配置生成与护栏，再明确返回二进制缺失
+          await generateConfig({ ...genOpts, rulesFile: tmpRules, workDir: rt.dataDir });
+          return sendJson(res, dryRunOnly ? 200 : 400, {
+            ok: false,
+            engine: targetEngine,
+            dryRunOnly,
+            binaryAvailable: false,
+            warnings: [],
+            error: `未找到 ${targetEngine} 可执行文件，无法切换到 ${targetEngine}`,
+          });
+        }
+        const dryRes = await runDryRun({ ...genOpts, rulesFile: tmpRules }, binPath, rt, { sandbox: false });
+        if (dryRunOnly) {
+          return sendJson(res, 200, {
+            ok: true,
+            engine: targetEngine,
+            dryRunOnly: true,
+            binaryAvailable: true,
+            warnings: dryRes.warnings || [],
+            steps: dryRes.steps || [],
+            summary: dryRes.summary,
+          });
+        }
+        // 受控切换：写入 engine 后若核心运行中则平滑切换，失败回滚规则文件
+        return await withConfigLock(rt, async () => {
+          atomicWriteFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }));
+          try {
+            const ver = await fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null);
+            if (ver) {
+              await cmdStop(rt, [], port);
+              const started = await cmdStart(false, true, binPath, [
+                ...(rt.dataDir ? ['--data-dir', rt.dataDir] : []),
+                '--rules', rulesFile,
+                ...(offset ? ['--port-offset', String(offset)] : []),
+                ...(genOpts.forceDisableTun ? ['--force-disable-tun'] : []),
+              ], rt, port);
+              doctorCache.invalidate();
+              overviewCache.invalidate();
+              return sendJson(res, 200, { ok: true, engine: targetEngine, dryRunOnly: false, restarted: true, warnings: dryRes.warnings || [], steps: dryRes.steps || [], pid: started.pid });
+            }
+            doctorCache.invalidate();
+            overviewCache.invalidate();
+            return sendJson(res, 200, { ok: true, engine: targetEngine, dryRunOnly: false, restarted: false, warnings: dryRes.warnings || [], steps: dryRes.steps || [] });
+          } catch (err) {
+            if (prevRaw) atomicWriteFileSync(rulesFile, prevRaw);
+            throw err;
+          }
+        }, { reason: `hub:engine-switch:${targetEngine}` });
+      } finally {
+        if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true });
+      }
+    },
+    'POST /api/homeport/verify': async (req, res) => {
+      const t0 = Date.now();
+      const body = await readBody(req);
+      const offlineOnly = Boolean(body.offlineOnly);
+      const rulesCfg = loadRulesFile(rulesFile);
+      const hp = rulesCfg.homeport || {};
+      if (!hp.enabled) {
+        return sendJson(res, 200, {
+          ok: true,
+          enabled: false,
+          durationMs: Math.max(0, Date.now() - t0),
+          checks: [{ id: 'homeport_enabled', name: 'Homeport 启用状态', ok: true, status: 'pass', detail: 'Homeport 当前未启用' }],
+          summary: 'Homeport 当前未启用',
+        });
+      }
+      const facts = loadNetworkFacts({ ...genOpts, platform: 'windows', skipAdapterProbe: true });
+      const checks = [];
+
+      // 1) 配置完整性核验
+      const c1Start = Date.now();
+      const domains = collectHomeportDomains(hp);
+      const cfgProblems = [];
+      if (!hp.server && !hp.cred_id) cfgProblems.push('未配置 server 或 cred_id');
+      if ((!hp.port || hp.port < 1) && !hp.cred_id) cfgProblems.push('未配置有效 port');
+      if (domains.length === 0) cfgProblems.push('未选择任何住宅分组或自定义域名');
+      checks.push({
+        id: 'config_integrity',
+        name: 'Homeport 配置完整性',
+        ok: cfgProblems.length === 0,
+        status: cfgProblems.length === 0 ? 'pass' : 'fail',
+        detail: cfgProblems.length === 0 ? `协议=${hp.protocol}, 跳板=${hp.dialer_proxy}, 覆盖域名=${domains.length} 个` : cfgProblems.join('; '),
+        ms: Date.now() - c1Start,
+      });
+
+      // 2) 四路防串流离线推演核验
+      const c2Start = Date.now();
+      const probeDomain = domains[0] || 'claude.ai';
+      const rHomeport = simulateTraffic(rulesCfg, facts, { target: probeDomain });
+      const rOffice = simulateTraffic(rulesCfg, facts, { target: 'tvjira.hisense.com' });
+      const rFeishu = simulateTraffic(rulesCfg, facts, { target: 'open.feishu.cn' });
+      const rCn = simulateTraffic(rulesCfg, facts, { target: 'www.baidu.com' });
+      const isoErrors = [];
+      if (rHomeport.outboundGroup !== HOMEPORT_PROXY_NAME) isoErrors.push(`${probeDomain} -> ${rHomeport.outboundGroup} (期望 ${HOMEPORT_PROXY_NAME})`);
+      if (rOffice.outboundGroup !== '🏢 办公内网') isoErrors.push(`hisense.com -> ${rOffice.outboundGroup}`);
+      if (rFeishu.outboundGroup !== '🏢 办公内网') isoErrors.push(`feishu.cn -> ${rFeishu.outboundGroup}`);
+      if (rCn.outboundGroup !== '🌐 互联网直连') isoErrors.push(`baidu.com -> ${rCn.outboundGroup}`);
+      if (hp.local_port) {
+        const rPort = simulateTraffic(rulesCfg, facts, { target: 'api.ipify.org', inPort: hp.local_port });
+        if (rPort.layer !== 'P2' || rPort.outboundGroup !== HOMEPORT_PROXY_NAME) {
+          isoErrors.push(`:${hp.local_port} -> ${rPort.layer}/${rPort.outboundGroup}`);
+        }
+      }
+      checks.push({
+        id: 'routing_isolation',
+        name: '四路分流与办公隔离核验',
+        ok: isoErrors.length === 0,
+        status: isoErrors.length === 0 ? 'pass' : 'fail',
+        detail: isoErrors.length === 0 ? `${probeDomain}→住宅 / hisense&feishu→办公 / baidu→直连` : isoErrors.join('; '),
+        expected: HOMEPORT_PROXY_NAME,
+        actual: rHomeport.outboundGroup,
+        ms: Date.now() - c2Start,
+      });
+
+      // 3) DNS 防泄漏 (force_doh) 核验
+      const c3Start = Date.now();
+      checks.push({
+        id: 'dns_doh_guard',
+        name: 'DNS DoH 防地区错位',
+        ok: Boolean(hp.force_doh),
+        status: hp.force_doh ? 'pass' : 'warn',
+        detail: hp.force_doh ? 'force_doh 已开启，住宅域名强制走无污染 DoH' : 'force_doh 未开启，建议开启以防 DNS 与住宅 IP 地区错位',
+        ms: Date.now() - c3Start,
+      });
+
+      // 4) 内核链式节点状态核验
+      const c4Start = Date.now();
+      const proxiesRes = await fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1500).catch(() => null);
+      const jumpEntry = proxiesRes?.proxies?.[hp.dialer_proxy || HOMEPORT_JUMP_GROUP];
+      const resEntry = proxiesRes?.proxies?.[HOMEPORT_PROXY_NAME];
+      if (!proxiesRes) {
+        checks.push({
+          id: 'kernel_chain_probe',
+          name: '内核链式代理注册状态',
+          ok: offlineOnly,
+          status: offlineOnly ? 'warn' : 'fail',
+          detail: offlineOnly ? '离线核验模式：内核未连接，跳过实时延迟探测' : '内核控制接口不可达，无法核验运行态代理链',
+          ms: Date.now() - c4Start,
+        });
+      } else {
+        const chainOk = Boolean(jumpEntry && resEntry);
+        let delayDetail = '';
+        if (chainOk && !offlineOnly) {
+          const delayRes = await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(HOMEPORT_PROXY_NAME)}/delay?timeout=5000&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`, 'GET', null, 6500).catch((e) => ({ _err: e?.message || String(e) }));
+          if (delayRes && !delayRes._err && delayRes.delay != null) delayDetail = `, 实测延迟=${delayRes.delay}ms`;
+        }
+        checks.push({
+          id: 'kernel_chain_probe',
+          name: '内核链式代理注册状态',
+          ok: chainOk,
+          status: chainOk ? 'pass' : 'fail',
+          detail: chainOk ? `跳板当前=${jumpEntry.now || '已就绪'}, 住宅节点已注册${delayDetail}` : '内核尚未加载 🪜 住宅前置跳板 或 🏠 静态住宅出口（请先应用配置）',
+          ms: Date.now() - c4Start,
+        });
+      }
+
+      const allOk = checks.every((c) => c.ok);
+      return sendJson(res, 200, {
+        ok: allOk,
+        enabled: true,
+        durationMs: Math.max(0, Date.now() - t0),
+        checks,
+        summary: allOk ? 'Homeport 链式住宅核验全部通过' : 'Homeport 核验存在未通过项，请展开明细排查',
+      });
     },
     'POST /api/mode': async (req, res) => sendJson(res, 200, await runApply(await readBody(req), 'mode-switch')),
     'POST /api/simulate': async (req, res) => {
@@ -346,6 +700,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       return sendJson(res, 200, { ok: true, ...(await probeSingleTarget({ target, mode: body.mode || 'tun', inPort: body.inPort, process: body.process, ctlAddr, secret, mixedPort: applyPortOffset(genOpts.portMixed, offset), logFile: rt.logFile, rulesCfg, facts })) });
     },
     'POST /api/verify': async (req, res) => {
+      const t0 = Date.now();
       const body = await readBody(req);
       const { cases } = loadRoutingCases();
       const rulesCfg = loadRulesFile(rulesFile);
@@ -353,18 +708,47 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const offline = evaluateOfflineCases({ cases, rulesCfg, facts, category: body.category || '' });
       const sandboxSkippedLive = Boolean(body.live && rt.sandbox);
       const live = (body.live && !rt.sandbox) ? await runLiveProbes({ cases, category: body.category || '', ctlAddr, secret, mixedPort: applyPortOffset(genOpts.portMixed, offset), logFile: rt.logFile }) : null;
+      const offlineFailures = (offline.details || []).filter((d) => !d.ok).map((d) => ({
+        source: 'offline',
+        id: d.id,
+        category: d.category,
+        target: d.normalizedTarget,
+        actual: d.actual ? `${d.actual.layer}/${d.actual.outboundGroup}` : '',
+        error: Array.isArray(d.mismatches) ? d.mismatches.join('; ') : 'offline mismatch',
+        mismatches: d.mismatches || [],
+      }));
+      const liveFailures = (live?.details || []).filter((d) => !d.ok && !d.skipped).map((d) => ({
+        source: 'live',
+        id: d.id,
+        category: d.category,
+        target: d.target || '',
+        error: Array.isArray(d.errors) ? d.errors.join('; ') : 'live probe failed',
+        errors: d.errors || [],
+      }));
+      const failures = [...offlineFailures, ...liveFailures];
       const allLivePass = !live || live.ok;
-      return sendJson(res, 200, { ok: offline.failed === 0 && allLivePass, offline, live, sandboxSkippedLive });
+      const durationMs = Math.max(0, Date.now() - t0);
+      return sendJson(res, 200, {
+        ok: offline.failed === 0 && allLivePass,
+        durationMs,
+        failures,
+        offline: { ...offline, failures: offlineFailures },
+        live: live ? { ...live, failures: liveFailures } : null,
+        sandboxSkippedLive,
+      });
     },
-    'GET /api/connections/summary': async (_req, res) => {
+    'GET /api/connections/summary': async (_req, res, u) => {
+      const rawLimit = Number(u.searchParams.get('limit'));
+      const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 60;
       const conn = await fetchKernel(ctlAddr, secret, '/connections', 'GET', null, 1500).catch(() => ({ connections: [], uploadTotal: 0, downloadTotal: 0 }));
-      const active = (conn.connections || []).slice(0, 60).map((c) => ({ id: c.id, host: c.metadata?.host || c.metadata?.destinationIP || '', process: c.metadata?.process || '', network: c.metadata?.network || '', rule: c.rule || '', rulePayload: c.rulePayload || '', chains: c.chains || [], upload: c.upload || 0, download: c.download || 0 }));
+      const allConns = Array.isArray(conn.connections) ? conn.connections : [];
+      const active = allConns.slice(0, limit).map((c) => ({ id: c.id, host: c.metadata?.host || c.metadata?.destinationIP || '', destinationIP: c.metadata?.destinationIP || '', process: c.metadata?.process || '', network: c.metadata?.network || '', rule: c.rule || '', rulePayload: c.rulePayload || '', chains: c.chains || [], upload: c.upload || 0, download: c.download || 0 }));
       let recentLogs = [];
       if (rt.logFile && fs.existsSync(rt.logFile)) {
         recentLogs = readTailLines(rt.logFile, 40, 65536);
       }
       const warningLogs = recentLogs.filter((l) => /level=(warning|error)|ERR|WARN/i.test(l));
-      return sendJson(res, 200, { ok: true, uploadTotal: conn.uploadTotal || 0, downloadTotal: conn.downloadTotal || 0, activeCount: (conn.connections || []).length, connections: active, active, recentLogs, warningLogs: warningLogs.slice(0, 20), warningLogsCount: warningLogs.length });
+      return sendJson(res, 200, { ok: true, uploadTotal: conn.uploadTotal || 0, downloadTotal: conn.downloadTotal || 0, activeCount: allConns.length, displayedCount: active.length, limit, connections: active, active, recentLogs, warningLogs: warningLogs.slice(0, 20), warningLogsCount: warningLogs.length });
     },
     'GET /api/snapshots': async (_req, res) => sendJson(res, 200, { ok: true, snapshots: listSnapshots(rt) }),
     'POST /api/snapshots/rollback': async (req, res) => {
@@ -383,27 +767,49 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     },
     'POST /api/providers/refresh': async (req, res) => {
       const body = await readBody(req);
+      const type = String(body.type || 'proxies').trim().toLowerCase();
+      if (!['proxies', 'rules', 'all'].includes(type)) {
+        return sendJson(res, 400, { ok: false, error: `无效刷新类型 type: ${body.type}（仅支持 proxies | rules | all）` });
+      }
       const id = String(body.id || '').trim();
-      const targetIds = id ? [id] : Object.keys((await fetchKernel(ctlAddr, secret, '/providers/proxies'))?.providers || {}).filter((k) => k !== 'default');
       const results = [];
-      for (const pid of targetIds) {
-        try { await fetchKernel(ctlAddr, secret, `/providers/proxies/${encodeURIComponent(pid)}`, 'PUT', {}, 8000); results.push({ id: pid, ok: true }); }
-        catch (err) { results.push({ id: pid, ok: false, error: err?.message || String(err) }); }
+      const refreshBucket = async (bucket) => {
+        const apiBase = bucket === 'rules' ? '/providers/rules' : '/providers/proxies';
+        const targetIds = id
+          ? [id]
+          : Object.keys((await fetchKernel(ctlAddr, secret, apiBase))?.providers || {}).filter((k) => bucket === 'rules' || k !== 'default');
+        for (const pid of targetIds) {
+          try {
+            await fetchKernel(ctlAddr, secret, `${apiBase}/${encodeURIComponent(pid)}`, 'PUT', {}, 8000);
+            results.push({ id: pid, type: bucket, ok: true });
+          } catch (err) {
+            results.push({ id: pid, type: bucket, ok: false, error: err?.message || String(err) });
+          }
+        }
+      };
+      if (type === 'rules') await refreshBucket('rules');
+      else if (type === 'proxies') await refreshBucket('proxies');
+      else {
+        await refreshBucket('proxies');
+        await refreshBucket('rules');
       }
       doctorCache.invalidate();
       overviewCache.invalidate();
-      return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
+      return sendJson(res, 200, { ok: results.every((r) => r.ok), type, results });
     },
     'POST /api/proxies/delay': async (req, res) => {
+      // 路由 '/api/proxies/delay'：适配 Concord 10 并发大分组测速，提供 >= 30000ms 超时预算
       const body = await readBody(req);
       const url = encodeURIComponent(body.url || 'https://www.gstatic.com/generate_204');
       const timeout = Number(body.timeout) || 3500;
       if (body.name) {
-        const data = await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(body.name)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, timeout + 1500);
+        const singleBudget = Math.max(timeout + 5000, 10000);
+        const data = await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(body.name)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, singleBudget);
         return sendJson(res, 200, { ok: true, delays: { [body.name]: data.delay ?? null } });
       }
       const group = body.group || '🚀 海外代理';
-      const delays = await fetchKernel(ctlAddr, secret, `/group/${encodeURIComponent(group)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, timeout + 3000);
+      const groupBudget = Math.max(timeout + 25000, 30000);
+      const delays = await fetchKernel(ctlAddr, secret, `/group/${encodeURIComponent(group)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, groupBudget);
       return sendJson(res, 200, { ok: true, delays });
     },
   };
@@ -425,13 +831,41 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(group)}`, 'PUT', { name: body.name });
         return sendJson(res, 200, { ok: true, group, name: body.name });
       }
+      if (req.method === 'DELETE' && u.pathname.startsWith('/api/connections/')) {
+        const connId = decodeURIComponent(u.pathname.slice('/api/connections/'.length));
+        if (!connId) return sendJson(res, 400, { ok: false, error: 'connection id 不能为空' });
+        await fetchKernel(ctlAddr, secret, `/connections/${encodeURIComponent(connId)}`, 'DELETE', null, 5000);
+        return sendJson(res, 200, { ok: true, id: connId });
+      }
+      if (req.method === 'DELETE' && u.pathname === '/api/connections') {
+        await fetchKernel(ctlAddr, secret, '/connections', 'DELETE', null, 5000);
+        return sendJson(res, 200, { ok: true, cleared: true });
+      }
       if (req.method === 'GET' && !u.pathname.startsWith('/api/')) {
+        const wantLegacy = u.searchParams.get('ui') === 'legacy' || process.env.HINET_UI_MODE === 'legacy';
+        const hasNextUi = fs.existsSync(path.join(HUB_UI_NEXT_DIR, 'index.html'));
+        const useNext = !wantLegacy && hasNextUi;
+        const uiRoot = useNext ? HUB_UI_NEXT_DIR : HUB_UI_LEGACY_DIR;
         const rel = u.pathname === '/' ? 'index.html' : u.pathname.replace(/^\/+/, '');
-        const filePath = path.resolve(HUB_UI_DIR, rel);
-        if (!filePath.startsWith(HUB_UI_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        let filePath = path.resolve(uiRoot, rel);
+        const insideRoot = filePath === uiRoot || filePath.startsWith(`${uiRoot}${path.sep}`);
+        if (!insideRoot) {
           res.writeHead(404); return res.end('Not Found');
         }
-        res.writeHead(200, { 'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+        if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+          // 现代 UI 支持无扩展名 SPA 路由回退到 index.html
+          if (useNext && !path.extname(rel)) {
+            filePath = path.join(uiRoot, 'index.html');
+          } else {
+            res.writeHead(404); return res.end('Not Found');
+          }
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        const isImmutableAsset = useNext && rel.startsWith('assets/');
+        res.writeHead(200, {
+          'Content-Type': MIME[ext] || 'application/octet-stream',
+          'Cache-Control': isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-store',
+        });
         return fs.createReadStream(filePath).pipe(res);
       }
       return sendJson(res, 404, { ok: false, error: `Not Found: ${key}` });

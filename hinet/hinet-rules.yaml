@@ -1,6 +1,9 @@
 # HiNetManager v2.0 外部规则、订阅与网络配置
 # 修改后可通过 Web 控制台 Dry-Run 并安全应用，或执行 `node hinet/hinet-ctl.mjs reload`。
 
+# 内核引擎: mihomo (稳定底座) | concord (Rust 新一代内核)
+engine: mihomo
+
 # 接管模式: tun | system_proxy | port_only
 takeover_mode: tun
 
@@ -115,3 +118,25 @@ app_listeners:
     target: "🏢 办公内网"
     lock_target: true
     remark: 飞书 / lark-cli 纯办公内网专道
+
+# Homeport 链式住宅代理（默认关闭，开启后通过前置跳板链式直达静态住宅 IP，永不误伤办公/飞书域）
+homeport:
+  enabled: false
+  protocol: socks5
+  server: ""
+  port: 0
+  cred_id: ""
+  username: ""
+  password: ""
+  dialer_proxy: "🪜 住宅前置跳板"
+  groups:
+    - claude
+    - risk
+    - captcha
+    - pay
+    - google
+    - ipcheck
+  custom_domains: []
+  local_port: null
+  block_anthropic_ipv6: true
+  force_doh: true

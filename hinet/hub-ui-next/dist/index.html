@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HiNetManager 全局网络中心 v5</title>
+    <script>
+      (() => {
+        try {
+          const pref = localStorage.getItem('hinet-theme') || 'system';
+          const isDark =
+            pref === 'dark' ||
+            (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', isDark);
+        } catch {}
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-BGfmIpmj.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-D5GJSCv4.css">
+  </head>
+  <body class="antialiased selection:bg-blue-500/20 selection:text-blue-600 dark:selection:text-blue-300">
+    <div id="root"></div>
+  </body>
+</html>

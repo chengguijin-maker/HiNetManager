@@ -34,5 +34,9 @@ hinet/runtime-*.yaml
 hynet/runtime-*.yaml
 *.log
 node_modules/
+*.tsbuildinfo
+hinet/hub-ui-next/.vite/
 bin/sysproxy.exe
 bin/HiNetDesktop.exe
+bin/concord
+bin/concord.exe

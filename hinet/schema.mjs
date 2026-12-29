@@ -1,4 +1,34 @@
 export const HINET_SCHEMA = {
+  engines: [
+    {
+      id: 'mihomo',
+      label: 'Mihomo (MetaCubeX)',
+      badge: '稳定底座',
+      recommended: true,
+      summary: 'Go 编译内核（v1.19.x），支持 mixed/system/gvisor 三态 TUN 协议栈，成熟稳定的一键回退底座。',
+      pros: ['Windows/WSL2 长期现网验证稳定', '完整支持 mixed/system/gvisor TUN 协议栈切换'],
+      cons: ['内存占用略高于 Rust 内核'],
+    },
+    {
+      id: 'concord',
+      label: 'Concord (FlClash Rust)',
+      badge: '新一代 Rust',
+      summary: 'FlClash 官方 Rust 重写内核，原生支持 .mrs、单链接解析与 dialer-proxy，内置 Rust 用户态 TUN 栈。',
+      pros: ['极低内存占用与更快冷启动', '结构化 JSON 预检（支持 warnings 隔离告警）'],
+      cons: ['强依赖 geoip.metadb 且所有运行期路径须收敛在 data/ 目录内'],
+    },
+  ],
+  homeportGroups: [
+    { id: 'claude', label: 'Claude / Anthropic', defaultEnabled: true, summary: 'claude.ai、anthropic.com 等核心 AI 服务' },
+    { id: 'risk', label: '风控 / 反欺诈', defaultEnabled: true, summary: 'ArkoseLabs、DataDome、PerimeterX、Fingerprint 等风控挑战' },
+    { id: 'captcha', label: '人机验证', defaultEnabled: true, summary: 'Cloudflare Turnstile、hCaptcha、reCAPTCHA' },
+    { id: 'pay', label: '支付 / 金融', defaultEnabled: true, summary: 'Stripe、PayPal、Paddle、Wise 等敏感支付网关' },
+    { id: 'google', label: 'Google / Gemini', defaultEnabled: true, summary: 'Google 账号登录、Gemini、AI Studio' },
+    { id: 'ipcheck', label: 'IP 纯度检测', defaultEnabled: true, summary: 'ipinfo.io、ip.sb、whoer.net、scamalytics 等检测站' },
+    { id: 'openai', label: 'OpenAI / ChatGPT', defaultEnabled: false, summary: 'openai.com、chatgpt.com 等服务' },
+    { id: 'x', label: 'X / Twitter', defaultEnabled: false, summary: 'x.com、twitter.com 社交平台' },
+    { id: 'github', label: 'GitHub', defaultEnabled: false, summary: 'github.com 与关联资源域名（高流量，按需开启）' },
+  ],
   takeoverModes: [
     {
       id: 'tun',
@@ -89,7 +119,14 @@ export const HINET_SCHEMA = {
     'tun.route_exclude_address': { label: 'TUN 排除网段', hint: '不进 TUN 的 CIDR（含回环、私网、CGNAT 100.64.0.0/10、组播）。' },
     'dns.public_nameservers': { label: '国内公网 DNS', hint: '用于解析国内域名与直连节点，自动绑定公网网卡后缀 #NET。' },
     'dns.proxy_nameservers': { label: '海外防投毒 DoH', hint: '通过 🚀 海外代理转发的纯 IP DoH，防止海外域名 DNS 污染。' },
-    'dns.enhanced_mode': { label: 'DNS 增强模式', hint: 'redir-host 返回真实 IP，完美兼容 WSL2 mirrored dnsTunneling。', recommended: 'redir-host' },
+    'dns.enhanced_mode': {
+      label: 'DNS 增强模式',
+      hint: '固定锁定为 redir-host（返回真实 IP，完美兼容 WSL2 mirrored dnsTunneling；不支持 fake-ip）。',
+      recommended: 'redir-host',
+      readonly: true,
+      locked: true,
+      fixedValue: 'redir-host',
+    },
     'dns.respect_rules': { label: 'DNS 遵循分流规则', hint: '开启后 DNS 上游查询本身也按分流规则选出口，杜绝泄漏。', recommended: '开启 (true)' },
     'dns.listen': { label: '本地 DNS 监听地址', hint: '内核内置 DNS 服务监听端点，供 TUN劫持 any:53 转发。' },
     'sniffer.enable': { label: '流量域名嗅探', hint: '从 HTTP/TLS/QUIC 握手包提取真实域名，补全纯 IP 连接的规则匹配。', recommended: '开启 (true)' },

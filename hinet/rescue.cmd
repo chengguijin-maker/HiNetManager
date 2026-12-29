@@ -126,38 +126,51 @@ echo [WARN] 无效选项: %CHOICE%
 goto :MENU
 
 :STOP_HINET_KERNEL
-echo [STEP] 检查并停止残留 HiNetManager.exe 进程...
-tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
-if errorlevel 1 (
-  echo [INFO] 当前未检测到运行中的 HiNetManager.exe。
+echo [STEP] 检查并停止残留 HiNetManager.exe / concord.exe 进程...
+set "HAS_CORE=0"
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+if "%HAS_CORE%"=="0" (
+  echo [INFO] 当前未检测到运行中的 HiNetManager.exe / concord.exe。
   exit /b 0
 )
 
 taskkill /IM HiNetManager.exe /F >nul 2>&1
+taskkill /IM concord.exe /F >nul 2>&1
 ping -n 2 127.0.0.1 >nul
-tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
-if errorlevel 1 (
-  echo [OK] 已停止 HiNetManager.exe。
+set "HAS_CORE=0"
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+if "%HAS_CORE%"=="0" (
+  echo [OK] 已停止运行中的核心进程。
   exit /b 0
 )
 
-echo [WARN] 普通权限无法终止提权运行的 HiNetManager.exe，尝试提权停止...
+echo [WARN] 普通权限无法终止提权运行的核心进程，尝试提权停止...
 if defined GSUDO_EXE goto :STOP_WITH_GSUDO
-powershell -NoProfile -Command "Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/IM','HiNetManager.exe','/F') -Verb RunAs -WindowStyle Hidden -Wait" >nul 2>&1
+powershell -NoProfile -Command "Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/IM','HiNetManager.exe','/IM','concord.exe','/F') -Verb RunAs -WindowStyle Hidden -Wait" >nul 2>&1
 goto :STOP_VERIFY
 
 :STOP_WITH_GSUDO
 "%GSUDO_EXE%" taskkill /IM HiNetManager.exe /F >nul 2>&1
+"%GSUDO_EXE%" taskkill /IM concord.exe /F >nul 2>&1
 
 :STOP_VERIFY
 ping -n 2 127.0.0.1 >nul
-tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
-if errorlevel 1 (
-  echo [OK] 已通过提权停止 HiNetManager.exe。
+set "HAS_CORE=0"
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+if "%HAS_CORE%"=="0" (
+  echo [OK] 已通过提权停止核心进程。
   exit /b 0
 )
-echo [ERROR] 仍无法终止 HiNetManager.exe，请右键以管理员身份运行 rescue.cmd 后重试。
+echo [ERROR] 仍无法终止核心进程，请右键以管理员身份运行 rescue.cmd 后重试。
 exit /b 1
+
+:CHECK_AND_RESTORE_WEAK_HOST
+echo [STEP] 检查非 TUN 网卡 WeakHostSend 状态（防 Concord 强杀后残留关闭导致跨网段异常）...
+powershell -NoProfile -Command "$disabled=@(Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue | Where-Object { $_.InterfaceAlias -notmatch 'Meta|Wintun|Loopback' -and $_.WeakHostSend -eq 'Disabled' }); if($disabled.Count -eq 0){ Write-Output '[OK] 所有非 TUN 网卡 WeakHostSend 状态正常。'; exit 0 }; Write-Output ('[WARN] 检测到 WeakHostSend=Disabled 网卡: ' + (($disabled | Select-Object -ExpandProperty InterfaceAlias -Unique) -join ', ')); if('%~1' -eq 'restore'){ foreach($if in $disabled){ try { Set-NetIPInterface -InterfaceIndex $if.InterfaceIndex -AddressFamily IPv4 -WeakHostSend Enabled -EA Stop; Write-Output ('[OK] 已恢复 WeakHostSend=Enabled: ' + $if.InterfaceAlias) } catch { Write-Output ('[WARN] 恢复失败（需管理员权限）: ' + $if.InterfaceAlias + ' -> 请以管理员运行: Set-NetIPInterface -InterfaceAlias \"' + $if.InterfaceAlias + '\" -AddressFamily IPv4 -WeakHostSend Enabled') } } } else { Write-Output '[HINT] 如因强杀 Concord 导致异常，请执行 rescue.cmd --native 或以管理员运行 Set-NetIPInterface -AddressFamily IPv4 -WeakHostSend Enabled 恢复。' }"
+exit /b 0
 
 :LAUNCH_KERNEL
 net session >nul 2>&1
@@ -246,6 +259,8 @@ if exist "%BIN_DIR%\sysproxy.exe" (
 call :STOP_HINET_KERNEL
 if errorlevel 1 exit /b 1
 
+call :CHECK_AND_RESTORE_WEAK_HOST restore
+
 echo [OK] 已释放 HiNetManager 接管与 TUN 网卡，Windows 已退回双网卡原生直连。
 exit /b 0
 
@@ -253,8 +268,9 @@ exit /b 0
 echo.
 echo ==================== HiNetManager 快速离线诊断 ====================
 echo.
-echo [1/5] 进程状态 (HiNetManager.exe / HiNetDesktop.exe):
+echo [1/6] 进程状态 (HiNetManager.exe / concord.exe / HiNetDesktop.exe):
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul
 tasklist /FI "IMAGENAME eq HiNetDesktop.exe" 2>nul
 
 echo.
@@ -299,7 +315,11 @@ if exist "%USER_RULES%" (
 )
 
 echo.
-echo [5/5] 最近 20 行日志 (%LOG_FILE%):
+echo [5/6] 非 TUN 网卡 WeakHostSend 状态检查:
+call :CHECK_AND_RESTORE_WEAK_HOST check
+
+echo.
+echo [6/6] 最近 20 行日志 (%LOG_FILE%):
 if exist "%LOG_FILE%" (
   powershell -NoProfile -Command "Get-Content -LiteralPath '%LOG_FILE%' -Tail 20 -Encoding UTF8" 2>nul
   if errorlevel 1 type "%LOG_FILE%"

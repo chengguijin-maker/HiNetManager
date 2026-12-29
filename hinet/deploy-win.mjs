@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BINARY_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY']);
-const CORE_BINARY_NAMES = new Set(['HiNetManager.exe', 'wintun.dll']);
+const CORE_BINARY_NAMES = new Set(['HiNetManager.exe', 'concord.exe', 'wintun.dll']);
 
 export function parseArgs(argv) {
   const isWin = process.platform === 'win32';
@@ -215,6 +215,7 @@ export function deployWin(opts, deps = {}) {
   const skippedCoreBin = Boolean(opts.skipCoreBin);
   if (!skippedCoreBin) {
     cpBin(path.join(repoRoot, 'bin', 'HiNetManager.exe'), path.join(opts.target, 'bin', 'HiNetManager.exe'));
+    cpBin(path.join(repoRoot, 'bin', 'concord.exe'), path.join(opts.target, 'bin', 'concord.exe'), true);
   }
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);
@@ -266,6 +267,10 @@ export function deployWin(opts, deps = {}) {
   for (const dirName of ['core', 'hub-ui']) {
     syncDirTracked(path.join(hinetDir, dirName), path.join(opts.target, 'hinet', dirName));
   }
+  const nextUiDistSrc = path.join(hinetDir, 'hub-ui-next', 'dist');
+  if (fsOps.existsSync(path.join(nextUiDistSrc, 'index.html'))) {
+    syncDirTracked(nextUiDistSrc, path.join(opts.target, 'hinet', 'hub-ui-next', 'dist'));
+  }
 
   const uiSrc = path.join(opts.srcCache, 'ui');
   if (!fsOps.existsSync(path.join(uiSrc, 'index.html'))) throw new Error(`WebUI 静态资源不完整: ${uiSrc}`);
@@ -282,6 +287,7 @@ export function deployWin(opts, deps = {}) {
   for (const g of ['geoip.metadb', 'geoip.dat', 'sub-cache.yaml']) {
     cp(path.join(opts.srcCache, g), path.join(dataDir, g), true);
   }
+  const geoipMetadbPresent = fsOps.existsSync(path.join(dataDir, 'geoip.metadb'));
 
   const hintInfo = buildDeployHint({ changedBinaryFiles, changedJsOrHubFiles, lockedBinaries });
   return {
@@ -298,6 +304,7 @@ export function deployWin(opts, deps = {}) {
     rescueScriptPath,
     startScriptPath,
     skippedCoreBin,
+    geoipMetadbPresent,
     restartRequired: hintInfo.restartRequired,
     coreRestartRequired: hintInfo.coreRestartRequired,
     hubRestartRequired: hintInfo.hubRestartRequired,
