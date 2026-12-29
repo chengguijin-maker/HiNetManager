@@ -260,10 +260,11 @@ async function run() {
     assert.equal(legacyHref, '/?ui=legacy');
     await page.locator('button[title^="外观主题"]').click();
 
-    // 2. 代理与节点页（验证 Concord Zashboard 501 提示）
+    // 2. 代理与节点页（验证 Concord Zashboard 兼容说明默认折叠且可按需展开）
     await page.getByRole('button', { name: /代理与节点/ }).click();
     await page.getByText('代理与策略组').waitFor();
-    await page.getByText(/Concord 内核与 Zashboard 联动提示/).waitFor();
+    await page.getByRole('button', { name: 'Zashboard 兼容说明' }).click();
+    await page.getByText(/重启\/升级核心/).waitFor();
 
     // 3. 链式住宅 Homeport 页（智能粘贴 + 一键核验 + 真实 Canvas 二维码）
     await page.getByRole('button', { name: /链式住宅 Homeport/ }).click();

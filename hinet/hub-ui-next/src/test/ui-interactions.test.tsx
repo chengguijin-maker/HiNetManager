@@ -520,8 +520,10 @@ describe('HiNetManager v5 现代 Web UI 全视图与全控件交互测试', () =
     await user.click(screen.getByRole('button', { name: /代理与节点/ }));
     await screen.findByText('代理与策略组');
 
-    // Concord 引擎下应展示 Zashboard 501 提示条
-    expect(screen.getByText(/Concord 内核与 Zashboard 联动提示/)).toBeInTheDocument();
+    // Concord 引擎下兼容说明默认收起不占屏，点击右上角 ⓘ 可展开查看
+    expect(screen.queryByText(/重启\/升级核心/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Zashboard 兼容说明' }));
+    expect(screen.getByText(/重启\/升级核心/)).toBeInTheDocument();
     // 展示多个策略组
     expect(screen.getByText('🪜 住宅前置跳板')).toBeInTheDocument();
     expect(screen.getByText('🏢 办公出口')).toBeInTheDocument();

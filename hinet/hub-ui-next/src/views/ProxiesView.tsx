@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Check,
   ExternalLink,
+  Info,
   Loader2,
   RefreshCw,
   Search,
@@ -67,6 +67,7 @@ export function ProxiesView({
   const [testingGroup, setTestingGroup] = useState(false);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [switchingNode, setSwitchingNode] = useState<string | null>(null);
+  const [showZashboardTip, setShowZashboardTip] = useState(false);
 
   const activeGroupName =
     selectedGroup && groups.some((g) => g.name === selectedGroup)
@@ -129,21 +130,39 @@ export function ProxiesView({
             target="_blank"
             rel="noopener noreferrer"
             className="md-btn-tonal"
+            title={engine === 'concord' ? 'Zashboard 仅用于查看连接与分流；核心重启、引擎切换与升级请在本控制台操作' : '打开 Zashboard 深度面板'}
           >
             <ExternalLink className="h-3.5 w-3.5" />
             打开 Zashboard 深度面板
           </a>
+          {engine === 'concord' && (
+            <button
+              type="button"
+              onClick={() => setShowZashboardTip((v) => !v)}
+              className="md-btn-ghost !p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              title="Zashboard 兼容说明"
+              aria-label="Zashboard 兼容说明"
+              aria-expanded={showZashboardTip}
+            >
+              <Info className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Concord 501 极简柔和单行提示 */}
-      {engine === 'concord' && (
-        <div className="rounded-2xl bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
-          <AlertCircle className="h-4 w-4 shrink-0" />
+      {/* Concord 与 Zashboard 兼容说明：默认折叠不占屏，点击右上角 ⓘ 展开 */}
+      {engine === 'concord' && showZashboardTip && (
+        <div className="tonal-block px-4 py-2.5 text-xs text-[var(--text-secondary)] flex items-center justify-between gap-3">
           <span>
-            <strong className="font-semibold">Concord 内核与 Zashboard 联动提示：</strong>
-            核心重启、引擎切换与升级请统一在本控制台操作（Zashboard 对应按钮在 Concord 返回 501）。
+            Concord 内核由本控制台统一管理进程生命周期，Zashboard 中的「重启/升级核心」按钮不可用（返回 501）；核心切换与维护请在本页或「诊断与回滚」操作。
           </span>
+          <button
+            type="button"
+            onClick={() => setShowZashboardTip(false)}
+            className="md-btn-ghost !px-2 !py-1 shrink-0 text-[11px]"
+          >
+            收起
+          </button>
         </div>
       )}
 
