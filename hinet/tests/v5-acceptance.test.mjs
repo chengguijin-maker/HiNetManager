@@ -1368,3 +1368,19 @@ test('AC-5.3: GET / serves hub-ui-next/dist/index.html by default and GET /?ui=l
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AC-4.6: Concord tun0 adapter detection & Windows Strong Host (WeakHostSend=Disabled) anti-loopback guard', async () => {
+  const { isExpectedWinTunAdapter } = await import('../core/lifecycle.mjs');
+  assert.equal(isExpectedWinTunAdapter({ Name: 'tun0', InterfaceDescription: 'Wintun Userspace Tunnel' }), true);
+  assert.equal(isExpectedWinTunAdapter({ Name: 'tun0', InterfaceDescription: 'Generic Tunnel' }), true);
+  assert.equal(isExpectedWinTunAdapter({ Name: 'Meta', InterfaceDescription: 'Wintun Userspace Tunnel' }), true);
+  assert.equal(isExpectedWinTunAdapter({ Name: 'utun3', InterfaceDescription: 'utun' }), true);
+  assert.equal(isExpectedWinTunAdapter({ Name: '办公', InterfaceDescription: 'Realtek PCIe GBE Family Controller #2' }), false);
+  assert.equal(isExpectedWinTunAdapter({ Name: 'NET', InterfaceDescription: 'Realtek PCIe GBE Family Controller' }), false);
+
+  // 严禁把非 TUN 物理网卡的 WeakHostSend 误设为 Enabled（否则导致 Windows 忽略 interface-name，触发 TUN 回环风暴与办公超时）
+  for (const rel of ['hinet/core/lifecycle.mjs', 'hinet/core/sys.mjs', 'hinet/rescue.cmd']) {
+    const text = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.equal(/WeakHostSend\s+Enabled/i.test(text), false, `${rel} must NEVER set WeakHostSend Enabled on physical NICs`);
+  }
+});

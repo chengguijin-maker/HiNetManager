@@ -1027,9 +1027,18 @@ export function buildElevatedHandoverPsCmd(nodePath, ctlScript, specPath) {
   return `try { $p = Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__engine-handover',${q(specPath)}) -Verb RunAs -WindowStyle Hidden -PassThru -Wait; exit ([int]$p.ExitCode) } catch { Write-Error $_.Exception.Message; exit 1223 }`;
 }
 
+export function isExpectedWinTunAdapter(adapter) {
+  const name = String(adapter?.Name || adapter?.name || '').trim();
+  const desc = String(adapter?.InterfaceDescription || adapter?.description || '').trim();
+  return name === 'Meta'
+    || /^(tun\d*|utun\d*)$/i.test(name)
+    || /Concord|Wintun|utun/i.test(name)
+    || /Wintun|WireGuard|Meta|Concord/i.test(desc);
+}
+
 function probeWinTunAdapterUp() {
   if (process.platform !== 'win32') return { checked: false, up: true, name: null };
-  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -eq 'Meta' -or $_.Name -match 'Concord|Wintun|utun' -or $_.InterfaceDescription -match 'Wintun') } | Select-Object -First 1 -Property Name,Status,InterfaceDescription; if($a){ $a | ConvertTo-Json -Compress }";
+  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -eq 'Meta' -or $_.Name -match '^(tun\\d*|utun\\d*)$' -or $_.Name -match 'Concord|Wintun|utun' -or $_.InterfaceDescription -match 'Wintun|WireGuard|Meta|Concord') } | Select-Object -First 1 -Property Name,Status,InterfaceDescription; if($a){ $a | ConvertTo-Json -Compress }";
   const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
   if (r.status !== 0 || !String(r.stdout || '').trim()) return { checked: true, up: false, name: null };
   try {
@@ -1040,9 +1049,11 @@ function probeWinTunAdapterUp() {
   }
 }
 
-function restoreWinWeakHostSend() {
+// Windows 双网卡强主机模型（Strong Host）护栏：非 TUN 物理网卡（办公/NET）必须保持 WeakHostSend=Disabled，
+// 否则 Windows 会忽略 interface-name 绑定，导致 TUN 回环风暴（reject loopback）与办公出口跨网卡泄漏超时。
+export function ensureWinStrongHostSend() {
   if (process.platform !== 'win32') return { skipped: true, restored: [] };
-  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $rest=@(); Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue | Where-Object { $_.InterfaceAlias -notmatch 'Meta|Wintun|Concord|Loopback' -and $_.WeakHostSend -eq 'Disabled' } | ForEach-Object { try { Set-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -WeakHostSend Enabled -EA Stop; $rest += $_.InterfaceAlias } catch {} }; $rest | ConvertTo-Json -Compress";
+  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $rest=@(); Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue | Where-Object { $_.InterfaceAlias -notmatch 'Meta|Wintun|Concord|Loopback|^tun\\d*$|^utun\\d*$' -and $_.WeakHostSend -eq 'Enabled' } | ForEach-Object { try { Set-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -WeakHostSend Disabled -EA Stop; $rest += $_.InterfaceAlias } catch {} }; $rest | ConvertTo-Json -Compress";
   const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
   try {
     const raw = String(r.stdout || '').trim();
@@ -1179,6 +1190,9 @@ export async function cmdEngineHandover(specPath) {
     }
     await waitForPortsFree(portsToRelease, 2000);
 
+    // 1.5) 启动新核前强制确保非 TUN 物理网卡保持 Strong Host（WeakHostSend=Disabled），杜绝 TUN 回环风暴
+    ensureWinStrongHostSend();
+
     // 2) 原子写入目标运行期配置并立即拉起目标引擎
     atomicWriteFileSync(spec.liveConfigPath, fs.readFileSync(spec.stagedConfigPath));
     newPid = spawnDetachedKernelProcess(spec.targetBin, spec.targetArgs, {
@@ -1227,14 +1241,32 @@ export async function cmdEngineHandover(specPath) {
       tunVerified: verified.tunVerified,
     });
   } catch (err) {
-    // 死人开关触发：强杀失败新核 + 恢复 WeakHostSend + 立即拉起旧核 LKG 复验
+    // 死人开关触发：终止失败新核 + 确保非 TUN 网卡 WeakHostSend=Disabled（Strong Host）+ 立即拉起旧核 LKG 复验
     if (newPid) killEngineProcessHard(newPid, spec.targetEngine);
-    const weakHost = spec.targetEngine === 'concord' ? restoreWinWeakHostSend() : { skipped: true, restored: [] };
+    const weakHost = ensureWinStrongHostSend();
     await waitForPortsFree(portsToRelease, 2000);
 
     let rollbackVerified = false;
     let restoredPid = null;
     let rollbackError = null;
+    const persistRestoredMeta = (pidVal) => {
+      if (!pidVal) return;
+      try { atomicWriteFileSync(spec.pidFile, `${pidVal}\n`); } catch {}
+      try {
+        atomicWriteFileSync(spec.metaFile, `${JSON.stringify({
+          pid: pidVal,
+          engine: spec.prevEngine,
+          controller: spec.ctlAddr,
+          secret: spec.secret || '',
+          mixedPort: spec.mixedPort,
+          officePort: spec.officePort,
+          configPath: spec.liveConfigPath,
+          logPath: spec.logFile,
+          sandbox: Boolean(spec.sandbox),
+          startedAt: new Date().toISOString(),
+        }, null, 2)}\n`);
+      } catch {}
+    };
     try {
       if (spec.lkgConfigPath && fs.existsSync(spec.lkgConfigPath)) {
         atomicWriteFileSync(spec.liveConfigPath, fs.readFileSync(spec.lkgConfigPath));
@@ -1245,6 +1277,7 @@ export async function cmdEngineHandover(specPath) {
           logFile: spec.logFile,
           safePaths: spec.prevEngine === 'mihomo' ? spec.safePaths : '',
         });
+        persistRestoredMeta(restoredPid);
         await verifyHandoverKernel({
           ctlAddr: spec.ctlAddr,
           secret: spec.secret,
@@ -1256,25 +1289,18 @@ export async function cmdEngineHandover(specPath) {
         });
         const finalRestoredPid = (process.platform === 'win32' ? findWinHiNetPid(ctlPort) : null) || restoredPid;
         restoredPid = finalRestoredPid;
-        atomicWriteFileSync(spec.pidFile, `${finalRestoredPid}\n`);
-        atomicWriteFileSync(spec.metaFile, `${JSON.stringify({
-          pid: finalRestoredPid,
-          engine: spec.prevEngine,
-          controller: spec.ctlAddr,
-          secret: spec.secret || '',
-          mixedPort: spec.mixedPort,
-          officePort: spec.officePort,
-          configPath: spec.liveConfigPath,
-          logPath: spec.logFile,
-          sandbox: Boolean(spec.sandbox),
-          startedAt: new Date().toISOString(),
-        }, null, 2)}\n`);
+        persistRestoredMeta(finalRestoredPid);
         rollbackVerified = true;
       } else {
         rollbackError = `未找到旧核二进制: ${spec.prevBin}`;
       }
     } catch (rbErr) {
       rollbackError = rbErr?.message || String(rbErr);
+      const liveRestoredPid = (process.platform === 'win32' ? findWinHiNetPid(ctlPort) : null) || restoredPid;
+      if (liveRestoredPid) {
+        restoredPid = liveRestoredPid;
+        persistRestoredMeta(liveRestoredPid);
+      }
     }
 
     return writeResult({
@@ -2209,8 +2235,9 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   if (!pMixed) issues.push(`port_down_${mixedPort}`);
   if (!pOffice) issues.push(`port_down_${officePort}`);
   if (winBatch.legacyTasks.length > 0) issues.push(`legacy_tasks:${winBatch.legacyTasks.join(',')}`);
-  if (Array.isArray(winBatch.weakHostDisabledAdapters) && winBatch.weakHostDisabledAdapters.length > 0) {
-    issues.push(`weak_host_send_disabled:${winBatch.weakHostDisabledAdapters.join(',')}`);
+  const weakHostEnabledList = Array.isArray(winBatch.weakHostEnabledAdapters) ? winBatch.weakHostEnabledAdapters : [];
+  if (weakHostEnabledList.length > 0) {
+    issues.push(`weak_host_send_enabled:${weakHostEnabledList.join(',')}`);
   }
   const extraProcs = rt.sandbox ? 0 : countExtraNonSandboxHinetProcs(winBatch.hinetManagerProcs);
   if (extraProcs > 0) issues.push(`orphan_hinet_processes:${extraProcs}`);
@@ -2220,7 +2247,6 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
   const kernelPathCheck = (!rt.sandbox && pCtl) ? inspectKernelPathMismatch(rt, liveKernelPid) : { mismatch: false, reason: null };
   if (kernelPathCheck.mismatch) issues.push(`kernel_path_mismatch:${kernelPathCheck.reason}`);
 
-  const weakHostList = winBatch.weakHostDisabledAdapters || [];
   const rulesFresh = Boolean(
     rules['gfw.mrs'].exists && rules['cn-domain.mrs'].exists && rules['cn-ip.mrs'].exists
     && (rules['gfw.mrs'].ageDays == null || rules['gfw.mrs'].ageDays <= 14),
@@ -2239,8 +2265,9 @@ export async function cmdDoctor(explicitBin = null, passThrough = [], rt = getRu
     subCache: inspectFileFreshness(rt.subCacheFile),
     ports: { ...(portOffset === 0 ? { 10820: p10820 } : {}), [officePort]: pOffice, [mixedPort]: pMixed, [ctlPort]: pCtl, [hubPort]: pHub },
     adapters: winBatch.adapters,
-    weakHostDisabledAdapters: weakHostList,
-    weakHostSendWarning: weakHostList.length > 0 ? `非 TUN 网卡 WeakHostSend 已关闭（${weakHostList.join(', ')}），请执行 rescue.cmd --native 或重新开启` : null,
+    weakHostEnabledAdapters: weakHostEnabledList,
+    weakHostDisabledAdapters: [],
+    weakHostSendWarning: weakHostEnabledList.length > 0 ? `非 TUN 网卡 WeakHostSend=Enabled（${weakHostEnabledList.join(', ')}），会导致双网卡绑定失效、TUN 回环风暴与办公超时，请以管理员执行 rescue.cmd --native 或恢复为 Disabled` : null,
     legacyTasks: { residual: winBatch.legacyTasks },
     processCounts: { hinetManager: winBatch.hinetManagerProcs.length, hinetDesktop: winBatch.hinetDesktopCount },
     kernelPathCheck,

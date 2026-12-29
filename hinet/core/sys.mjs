@@ -142,20 +142,20 @@ function buildWinBatchPs(officeIf, publicIf) {
     'Get-NetTCPConnection -State Listen -EA SilentlyContinue|ForEach-Object{$p=[int]$_.OwningProcess;if(-not $l.ContainsKey($p)){$l[$p]=@()};$l[$p]+=[int]$_.LocalPort};',
     '$hm=@(Get-Process -Name "HiNetManager","concord" -EA SilentlyContinue|ForEach-Object{$id=[int]$_.Id;[pscustomobject]@{pid=$id;name=[string]$_.ProcessName;listeningPorts=@($l[$id])}});',
     '$hd=(Get-Process -Name "HiNetDesktop" -EA SilentlyContinue|Measure-Object).Count;',
-    '$ad=@{};$tunSt=$null;Get-NetAdapter -EA SilentlyContinue|ForEach-Object{$ad[$_.Name]=[string]$_.Status;if($_.Name -eq "Meta" -or ($null -eq $tunSt -and $_.InterfaceDescription -match "Wintun|WireGuard|Meta|Concord")){$tunSt=[string]$_.Status}};',
-    '$wh=@(Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue|Where-Object{$_.InterfaceAlias -notmatch "Meta|Wintun|Concord|Loopback" -and $_.WeakHostSend -eq "Disabled"}|Select-Object -ExpandProperty InterfaceAlias -Unique);',
+    '$ad=@{};$tunSt=$null;Get-NetAdapter -EA SilentlyContinue|ForEach-Object{$ad[$_.Name]=[string]$_.Status;if($_.Name -eq "Meta" -or $_.Name -match "^(tun\\d*|utun\\d*)$" -or ($null -eq $tunSt -and $_.InterfaceDescription -match "Wintun|WireGuard|Meta|Concord")){$tunSt=[string]$_.Status}};',
+    '$wh=@(Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue|Where-Object{$_.InterfaceAlias -notmatch "Meta|Wintun|Concord|Loopback|^tun\\d*$|^utun\\d*$" -and $_.WeakHostSend -eq "Enabled"}|Select-Object -ExpandProperty InterfaceAlias -Unique);',
     '$lt=@();foreach($t in @("\\mihomo-party","\\v2rayN","\\WSL-AgentExp-KeepAlive")){if(Get-ScheduledTask -TaskName ($t -replace "^\\\\","") -EA SilentlyContinue){$lt+=$t}};',
     '$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);',
-    `[pscustomobject]@{hinetManagerProcs=$hm;hinetDesktopCount=[int]$hd;adapters=[pscustomobject]@{office=$ad[${q(officeIf)}];public=$ad[${q(publicIf)}];metaTun=$tunSt};weakHostDisabledAdapters=$wh;legacyTasks=$lt;isAdmin=[bool]$adm}|ConvertTo-Json -Depth 4 -Compress`,
+    `[pscustomobject]@{hinetManagerProcs=$hm;hinetDesktopCount=[int]$hd;adapters=[pscustomobject]@{office=$ad[${q(officeIf)}];public=$ad[${q(publicIf)}];metaTun=$tunSt};weakHostEnabledAdapters=$wh;legacyTasks=$lt;isAdmin=[bool]$adm}|ConvertTo-Json -Depth 4 -Compress`,
   ].join(' ');
 }
 
 function parseWinBatchJson(raw) {
-  const fallback = { hinetManagerProcs: [], hinetDesktopCount: 0, adapters: { office: null, public: null, metaTun: null }, weakHostDisabledAdapters: [], legacyTasks: [], isAdmin: false };
+  const fallback = { hinetManagerProcs: [], hinetDesktopCount: 0, adapters: { office: null, public: null, metaTun: null }, weakHostEnabledAdapters: [], weakHostDisabledAdapters: [], legacyTasks: [], isAdmin: false };
   try {
     const d = JSON.parse(String(raw || '').trim() || '{}');
     const hm = Array.isArray(d.hinetManagerProcs) ? d.hinetManagerProcs : (d.hinetManagerProcs ? [d.hinetManagerProcs] : []);
-    const wh = Array.isArray(d.weakHostDisabledAdapters) ? d.weakHostDisabledAdapters : (d.weakHostDisabledAdapters ? [d.weakHostDisabledAdapters] : []);
+    const wh = Array.isArray(d.weakHostEnabledAdapters) ? d.weakHostEnabledAdapters : (d.weakHostEnabledAdapters ? [d.weakHostEnabledAdapters] : []);
     return {
       hinetManagerProcs: hm.map((x) => ({
         pid: Number(x.pid),
@@ -164,7 +164,8 @@ function parseWinBatchJson(raw) {
       })).filter((x) => Number.isInteger(x.pid) && x.pid > 0),
       hinetDesktopCount: Number(d.hinetDesktopCount) || 0,
       adapters: d.adapters || fallback.adapters,
-      weakHostDisabledAdapters: wh.map(String).filter(Boolean),
+      weakHostEnabledAdapters: wh.map(String).filter(Boolean),
+      weakHostDisabledAdapters: [],
       legacyTasks: Array.isArray(d.legacyTasks) ? d.legacyTasks : [],
       isAdmin: Boolean(d.isAdmin),
     };
