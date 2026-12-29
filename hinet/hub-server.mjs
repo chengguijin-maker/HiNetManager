@@ -446,8 +446,10 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const ver = await fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null);
       const kernelReachable = Boolean(ver);
       const snap = doctorCache.peek();
+      const hasBin = (eng) => { try { return Boolean(resolveBinaryPath(null, eng)); } catch { return false; } };
+      const availableEngines = { mihomo: hasBin('mihomo'), concord: hasBin('concord') };
       return sendJson(res, 200, {
-        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, availableEngines, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
         allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
         homeportEnabled: Boolean(rulesCfg.homeport?.enabled),
         kernelReachable,
@@ -462,8 +464,10 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const snapData = await overviewCache.get(false).catch(() => ({}));
       const { ver = null, proxies = null, pProv = null, rProv = null } = snapData || {};
       const snap = doctorCache.peek();
+      const hasBin = (eng) => { try { return Boolean(resolveBinaryPath(null, eng)); } catch { return false; } };
+      const availableEngines = { mihomo: hasBin('mihomo'), concord: hasBin('concord') };
       return sendJson(res, 200, {
-        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, availableEngines, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
         tun_stack: rulesCfg.tun?.stack || 'mixed', allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
         homeportEnabled: Boolean(rulesCfg.homeport?.enabled),
         runtimeDnsSummary: readRuntimeDnsSummary(rt.configFile),

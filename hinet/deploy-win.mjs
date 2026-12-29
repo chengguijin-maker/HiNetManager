@@ -215,8 +215,8 @@ export function deployWin(opts, deps = {}) {
   const skippedCoreBin = Boolean(opts.skipCoreBin);
   if (!skippedCoreBin) {
     cpBin(path.join(repoRoot, 'bin', 'HiNetManager.exe'), path.join(opts.target, 'bin', 'HiNetManager.exe'));
-    cpBin(path.join(repoRoot, 'bin', 'concord.exe'), path.join(opts.target, 'bin', 'concord.exe'), true);
   }
+  cpBin(path.join(repoRoot, 'bin', 'concord.exe'), path.join(opts.target, 'bin', 'concord.exe'), true);
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);
 
