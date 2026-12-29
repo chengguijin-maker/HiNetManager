@@ -12,9 +12,9 @@ on:
         type: string
         default: "5.0.0"
       output_name:
-        description: "Packaged executable base name without extension (e.g. concord or HighNetWorkManager; zero Rust source edit)"
+        description: "Packaged executable base name without extension (default HiNetManager; zero Rust source edit)"
         type: string
-        default: "concord"
+        default: "HiNetManager"
       build_helper:
         description: "Also build optional FlClash Windows Helper service (services/helper)"
         type: boolean
@@ -26,7 +26,7 @@ on:
       helper_core_name:
         description: "CORE_NAME embedded into optional Windows Helper"
         type: string
-        default: "concord.exe"
+        default: "HiNetManager.exe"
   push:
     tags:
       - "concord-*"
@@ -156,7 +156,7 @@ jobs:
         shell: bash
         env:
           CONCORD_VERSION: ${{ inputs.concord_version || env.DEFAULT_CONCORD_VERSION }}
-          OUTPUT_NAME: ${{ inputs.output_name || 'concord' }}
+          OUTPUT_NAME: ${{ inputs.output_name || 'HiNetManager' }}
           TARGET: ${{ matrix.target }}
           BIN_NAME: ${{ matrix.bin_name }}
         run: |
@@ -172,20 +172,21 @@ jobs:
           fi
           mkdir -p staging archives
           cp "$BIN_PATH" "staging/${OUT_BIN}"
+          printf "concord\n" > "staging/${OUT_BIN}.engine"
           cp concord/LICENSE concord/THIRD_PARTY_NOTICES.md staging/
           echo "concord_ref=${{ inputs.concord_ref || env.DEFAULT_CONCORD_REF }}" > staging/BUILD_INFO.txt
           echo "concord_version=${CONCORD_VERSION}" >> staging/BUILD_INFO.txt
           echo "output_name=${OUT_BIN}" >> staging/BUILD_INFO.txt
           echo "target=${TARGET}" >> staging/BUILD_INFO.txt
 
-          ASSET_BASE="${OUTPUT_NAME}-hinet-v${CONCORD_VERSION}-${TARGET}"
+          ASSET_BASE="${OUTPUT_NAME}-concord-v${CONCORD_VERSION}-${TARGET}"
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            (cd staging && python -m zipfile -c "../archives/${ASSET_BASE}.zip" "${OUT_BIN}" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
+            (cd staging && python -m zipfile -c "../archives/${ASSET_BASE}.zip" "${OUT_BIN}" "${OUT_BIN}.engine" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
             cp "$BIN_PATH" "archives/${ASSET_BASE}.exe"
             WIN_SHA=$(sha256sum "$BIN_PATH" | awk '{print $1}')
             echo "windows_core_sha256=${WIN_SHA}" >> "$GITHUB_OUTPUT"
           else
-            (cd staging && tar -czf "../archives/${ASSET_BASE}.tar.gz" "${OUT_BIN}" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
+            (cd staging && tar -czf "../archives/${ASSET_BASE}.tar.gz" "${OUT_BIN}" "${OUT_BIN}.engine" LICENSE THIRD_PARTY_NOTICES.md BUILD_INFO.txt)
             cp "$BIN_PATH" "archives/${ASSET_BASE}"
           fi
 

@@ -1444,4 +1444,21 @@ test('AC-4.6: Concord tun0 adapter detection & Windows Strong Host (WeakHostSend
     const text = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
     assert.equal(/WeakHostSend\s+Enabled/i.test(text), false, `${rel} must NEVER set WeakHostSend Enabled on physical NICs`);
   }
+
+  // 支持将 Concord 主二进制直接命名为 HiNetManager.exe（配合 .engine 侧边标记）并将 Mihomo 放为 mihomo.exe 备用
+  const { probeBinaryEngine, resolveBinaryPath } = await import('../core/lifecycle.mjs');
+  const tmpBin = makeTmpDir('hinet-bin-name-');
+  try {
+    const mainExe = path.join(tmpBin, 'HiNetManager.exe');
+    const fallbackExe = path.join(tmpBin, 'mihomo.exe');
+    fs.writeFileSync(mainExe, 'dummy-concord');
+    fs.writeFileSync(`${mainExe}.engine`, 'concord\n');
+    fs.writeFileSync(fallbackExe, 'dummy-mihomo');
+    assert.equal(probeBinaryEngine(mainExe), 'concord');
+    assert.equal(probeBinaryEngine(fallbackExe), 'mihomo');
+    assert.equal(resolveBinaryPath(null, 'concord', { binDir: tmpBin, platform: 'win32' }), mainExe);
+    assert.equal(resolveBinaryPath(null, 'mihomo', { binDir: tmpBin, platform: 'win32' }), fallbackExe);
+  } finally {
+    fs.rmSync(tmpBin, { recursive: true, force: true });
+  }
 });

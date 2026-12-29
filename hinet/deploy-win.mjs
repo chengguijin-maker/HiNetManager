@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BINARY_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY']);
-const CORE_BINARY_NAMES = new Set(['HiNetManager.exe', 'concord.exe', 'wintun.dll']);
+const CORE_BINARY_NAMES = new Set(['HiNetManager.exe', 'mihomo.exe', 'concord.exe', 'wintun.dll']);
 
 export function parseArgs(argv) {
   const isWin = process.platform === 'win32';
@@ -215,7 +215,10 @@ export function deployWin(opts, deps = {}) {
   const skippedCoreBin = Boolean(opts.skipCoreBin);
   if (!skippedCoreBin) {
     cpBin(path.join(repoRoot, 'bin', 'HiNetManager.exe'), path.join(opts.target, 'bin', 'HiNetManager.exe'));
+    const engMarker = path.join(repoRoot, 'bin', 'HiNetManager.exe.engine');
+    if (fsOps.existsSync(engMarker)) cp(engMarker, path.join(opts.target, 'bin', 'HiNetManager.exe.engine'));
   }
+  cpBin(path.join(repoRoot, 'bin', 'mihomo.exe'), path.join(opts.target, 'bin', 'mihomo.exe'), true);
   cpBin(path.join(repoRoot, 'bin', 'concord.exe'), path.join(opts.target, 'bin', 'concord.exe'), true);
   cpBin(path.join(repoRoot, 'bin', 'sysproxy.exe'), path.join(opts.target, 'bin', 'sysproxy.exe'));
   cpBin(path.join(repoRoot, 'bin', 'HiNetDesktop.exe'), path.join(opts.target, 'bin', 'HiNetDesktop.exe'), true);

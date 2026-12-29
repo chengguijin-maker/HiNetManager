@@ -100,27 +100,84 @@ function resolveRulesEngineSafe(rulesFile) {
   }
 }
 
-export function resolveBinaryPath(explicitBin = null, engine = 'mihomo') {
-  const eng = detectEngine(engine, explicitBin);
-  if (eng === 'concord') {
-    const candidates = [explicitBin, process.env.HINET_CONCORD_BIN?.trim()].filter(Boolean);
-    if (process.platform === 'win32') {
-      candidates.push(path.join(REPO_ROOT, 'bin', 'concord.exe'), path.join(REPO_ROOT, 'bin', 'concord'));
-    } else {
-      candidates.push(
-        path.join(REPO_ROOT, 'bin', 'concord'),
-        path.join(REPO_ROOT, 'data', 'tmp', 'concord-wsl-test', 'concord'),
-        path.join(REPO_ROOT, 'bin', 'concord.exe'),
-      );
-    }
-    for (const p of candidates) if (fs.existsSync(p)) return path.resolve(p);
-    throw new Error(`未找到 concord 可执行文件（请放置于 bin/concord(.exe) 或配置 HINET_CONCORD_BIN）：${candidates.join(', ')}`);
+const binEngineCache = new Map();
+
+export function probeBinaryEngine(binPath) {
+  if (!binPath) return null;
+  const resolved = path.resolve(String(binPath));
+  const base = path.basename(resolved).toLowerCase();
+  if (base === 'concord' || base === 'concord.exe' || base.startsWith('concord-')) return 'concord';
+  if (base === 'mihomo' || base === 'mihomo.exe' || base.startsWith('mihomo-')) return 'mihomo';
+  if (!fs.existsSync(resolved)) return null;
+
+  const sidecar = `${resolved}.engine`;
+  if (fs.existsSync(sidecar)) {
+    try {
+      const tag = fs.readFileSync(sidecar, 'utf8').trim().toLowerCase();
+      if (tag === 'concord' || tag === 'mihomo') return tag;
+    } catch {}
   }
-  const candidates = [explicitBin, process.env.HINET_BIN?.trim()].filter(Boolean);
-  if (process.platform === 'win32') candidates.push(path.join(REPO_ROOT, 'bin', 'HiNetManager.exe'), path.join(REPO_ROOT, 'bin', 'HiNetManager'));
-  else candidates.push(path.join(REPO_ROOT, 'bin', 'HiNetManager'), path.join(REPO_ROOT, 'bin', 'HiNetManager.exe'));
-  for (const p of candidates) if (fs.existsSync(p)) return path.resolve(p);
-  throw new Error(`未找到 HiNetManager 可执行文件（请先在仓库执行 make hinet-linux / make hinet-windows）：${candidates.join(', ')}`);
+
+  let cacheKey = resolved;
+  try {
+    const st = fs.statSync(resolved);
+    cacheKey = `${resolved}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+  } catch {}
+  if (binEngineCache.has(cacheKey)) return binEngineCache.get(cacheKey);
+
+  let detected = 'mihomo';
+  const canExecHere = process.platform === 'win32' || !base.endsWith('.exe');
+  if (canExecHere) {
+    try {
+      const r = spawnSync(resolved, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 1500 });
+      const out = `${r.stdout || ''}\n${r.stderr || ''}`.trim();
+      if (/mihomo/i.test(out)) detected = 'mihomo';
+      else if (/^\d+\.\d+\.\d+/m.test(out)) detected = 'concord';
+    } catch {}
+  }
+  binEngineCache.set(cacheKey, detected);
+  return detected;
+}
+
+export function resolveBinaryPath(explicitBin = null, engine = 'mihomo', { binDir = path.join(REPO_ROOT, 'bin'), platform = process.platform } = {}) {
+  const eng = detectEngine(engine, explicitBin);
+  if (explicitBin) {
+    const resolved = path.resolve(explicitBin);
+    if (fs.existsSync(resolved)) return resolved;
+  }
+  const primaryWin = path.join(binDir, 'HiNetManager.exe');
+  const primaryLinux = path.join(binDir, 'HiNetManager');
+
+  if (eng === 'concord') {
+    const envBin = process.env.HINET_CONCORD_BIN?.trim();
+    if (envBin && fs.existsSync(envBin)) return path.resolve(envBin);
+    // 支持将 Concord 官方二进制直接命名为 HiNetManager(.exe) 作为主进程（配合 .engine 标记或 --version 自动识别）
+    const primaryOrder = platform === 'win32' ? [primaryWin, primaryLinux] : [primaryLinux, primaryWin];
+    for (const p of primaryOrder) {
+      if (fs.existsSync(p) && probeBinaryEngine(p) === 'concord') return path.resolve(p);
+    }
+    const candidates = platform === 'win32'
+      ? [path.join(binDir, 'concord.exe'), path.join(binDir, 'concord')]
+      : [
+          path.join(binDir, 'concord'),
+          path.join(REPO_ROOT, 'data', 'tmp', 'concord-wsl-test', 'concord'),
+          path.join(binDir, 'concord.exe'),
+        ];
+    for (const p of candidates) if (fs.existsSync(p)) return path.resolve(p);
+    throw new Error(`未找到 concord 可执行文件（请放置于 bin/HiNetManager(.exe)（含 .engine=concord）或 bin/concord(.exe)）：${candidates.join(', ')}`);
+  }
+
+  const envBin = process.env.HINET_BIN?.trim();
+  if (envBin && fs.existsSync(envBin)) return path.resolve(envBin);
+  const mihomoNamed = platform === 'win32'
+    ? [path.join(binDir, 'mihomo.exe'), path.join(binDir, 'mihomo')]
+    : [path.join(binDir, 'mihomo'), path.join(binDir, 'mihomo.exe')];
+  for (const p of mihomoNamed) if (fs.existsSync(p)) return path.resolve(p);
+  const primaryOrder = platform === 'win32' ? [primaryWin, primaryLinux] : [primaryLinux, primaryWin];
+  for (const p of primaryOrder) {
+    if (fs.existsSync(p) && probeBinaryEngine(p) === 'mihomo') return path.resolve(p);
+  }
+  throw new Error(`未找到 Mihomo 可执行文件（请放置于 bin/mihomo(.exe) 或 bin/HiNetManager(.exe)）`);
 }
 
 const probeApi = (ctlAddr, secret, apiPath, method = 'GET', bodyObj = null, timeoutMs = 2000) => {
