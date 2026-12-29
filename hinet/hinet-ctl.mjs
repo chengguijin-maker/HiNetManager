@@ -9,20 +9,22 @@ import YAML from 'yaml';
 import { generateConfig, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
 import {
   atomicWriteFileSync, buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox,
-  cmdDoctor, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus, cmdStop,
-  cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot, decideKernelStartAction,
-  DEFAULT_HUB_PORT, filterOrphanPids, getDesktopSpawnOptions, getRuntimePaths, listSnapshots,
-  listWinHiNetProcesses, probeKernelControlWithRetry, resolveBinaryPath, restoreSnapshotFiles,
-  runDryRun, safeApplyAndReload, saveLastKnownGood, verifyKernelPostApply, withConfigLock,
+  cmdDoctor, cmdEngineHandover, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus,
+  cmdStop, cmdSwitchEngine, cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot,
+  decideKernelStartAction, DEFAULT_HUB_PORT, filterOrphanPids, getDesktopSpawnOptions,
+  getRuntimePaths, listSnapshots, listWinHiNetProcesses, probeKernelControlWithRetry,
+  resolveBinaryPath, restoreSnapshotFiles, runDryRun, safeApplyAndReload, saveLastKnownGood,
+  verifyKernelPostApply, withConfigLock,
 } from './core/lifecycle.mjs';
 
 export {
   atomicWriteFileSync, buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox,
-  cmdDoctor, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus, cmdStop,
-  cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot, decideKernelStartAction,
-  DEFAULT_HUB_PORT, filterOrphanPids, getDesktopSpawnOptions, getRuntimePaths, listSnapshots,
-  listWinHiNetProcesses, probeKernelControlWithRetry, resolveBinaryPath, restoreSnapshotFiles,
-  runDryRun, safeApplyAndReload, saveLastKnownGood, verifyKernelPostApply, withConfigLock,
+  cmdDoctor, cmdEngineHandover, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus,
+  cmdStop, cmdSwitchEngine, cmdUpdateRules, countExtraNonSandboxHinetProcs, createSnapshot,
+  decideKernelStartAction, DEFAULT_HUB_PORT, filterOrphanPids, getDesktopSpawnOptions,
+  getRuntimePaths, listSnapshots, listWinHiNetProcesses, probeKernelControlWithRetry,
+  resolveBinaryPath, restoreSnapshotFiles, runDryRun, safeApplyAndReload, saveLastKnownGood,
+  verifyKernelPostApply, withConfigLock,
 };
 
 async function main() {
@@ -78,7 +80,21 @@ async function main() {
     out = await cmdDevSandbox(act, explicitBin, pass);
   } else if (sub === 'desktop') out = await cmdDesktop(pass);
   else if (sub === '__spawn-detached') out = cmdSpawnDetached(pass[0]);
-  else if (sub === 'gen-config') {
+  else if (sub === '__engine-handover') out = await cmdEngineHandover(pass[0]);
+  else if (sub === 'switch-engine') {
+    let targetEng = '';
+    let dryOnly = false;
+    const genPass = [];
+    for (let i = 0; i < pass.length; i += 1) {
+      const a = pass[i];
+      if (a === '--dry-run' || a === '--dry-run-only') dryOnly = true;
+      else if (a === '--engine' && i + 1 < pass.length) targetEng = String(pass[++i]).trim();
+      else if (!a.startsWith('-') && !targetEng) targetEng = String(a).trim();
+      else genPass.push(a);
+    }
+    const genOpts = parseGenArgs(genPass);
+    out = await cmdSwitchEngine({ rt, genOpts, targetEngine: targetEng, dryRunOnly: dryOnly });
+  } else if (sub === 'gen-config') {
     const genOpts = parseGenArgs(pass);
     const { summary } = await generateConfig({ ...genOpts, out: genOpts.out || rt.configFile });
     out = { ok: true, ...summary };

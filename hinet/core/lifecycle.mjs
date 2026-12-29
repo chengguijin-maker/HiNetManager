@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import {
   applyPortOffset, generateConfig, getDefaultPaths, loadNetworkFacts,
-  loadRulesFile, parseGenArgs, resolveRulesFile,
+  loadRulesFile, parseGenArgs, resolveRulesFile, VALID_ENGINES,
 } from './config.mjs';
 import {
   atomicWriteFileSync, cleanupOrphanWinHiNetProcesses, countExtraNonSandboxHinetProcs,
@@ -109,8 +109,8 @@ export function resolveBinaryPath(explicitBin = null, engine = 'mihomo') {
     } else {
       candidates.push(
         path.join(REPO_ROOT, 'bin', 'concord'),
-        path.join(REPO_ROOT, 'bin', 'concord.exe'),
         path.join(REPO_ROOT, 'data', 'tmp', 'concord-wsl-test', 'concord'),
+        path.join(REPO_ROOT, 'bin', 'concord.exe'),
       );
     }
     for (const p of candidates) if (fs.existsSync(p)) return path.resolve(p);
@@ -1020,6 +1020,505 @@ export function cmdSpawnDetached(specPath) {
 export function buildElevatedLaunchPsCmd(nodePath, ctlScript, specPath) {
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
   return `Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__spawn-detached',${q(specPath)}) -Verb RunAs -WindowStyle Hidden`;
+}
+
+export function buildElevatedHandoverPsCmd(nodePath, ctlScript, specPath) {
+  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  return `try { $p = Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__engine-handover',${q(specPath)}) -Verb RunAs -WindowStyle Hidden -PassThru -Wait; exit ([int]$p.ExitCode) } catch { Write-Error $_.Exception.Message; exit 1223 }`;
+}
+
+function probeWinTunAdapterUp() {
+  if (process.platform !== 'win32') return { checked: false, up: true, name: null };
+  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -eq 'Meta' -or $_.Name -match 'Concord|Wintun|utun' -or $_.InterfaceDescription -match 'Wintun') } | Select-Object -First 1 -Property Name,Status,InterfaceDescription; if($a){ $a | ConvertTo-Json -Compress }";
+  const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
+  if (r.status !== 0 || !String(r.stdout || '').trim()) return { checked: true, up: false, name: null };
+  try {
+    const d = JSON.parse(String(r.stdout || '').trim());
+    return { checked: true, up: String(d?.Status || '').toLowerCase() === 'up', name: d?.Name || null, description: d?.InterfaceDescription || null };
+  } catch {
+    return { checked: true, up: false, name: null };
+  }
+}
+
+function restoreWinWeakHostSend() {
+  if (process.platform !== 'win32') return { skipped: true, restored: [] };
+  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $rest=@(); Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue | Where-Object { $_.InterfaceAlias -notmatch 'Meta|Wintun|Concord|Loopback' -and $_.WeakHostSend -eq 'Disabled' } | ForEach-Object { try { Set-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -WeakHostSend Enabled -EA Stop; $rest += $_.InterfaceAlias } catch {} }; $rest | ConvertTo-Json -Compress";
+  const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
+  try {
+    const raw = String(r.stdout || '').trim();
+    const parsed = raw ? JSON.parse(raw) : [];
+    return { ok: r.status === 0, restored: Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []) };
+  } catch {
+    return { ok: r.status === 0, restored: [] };
+  }
+}
+
+async function waitForPortsFree(ports = [], timeoutMs = 2000) {
+  const validPorts = [...new Set(ports.map(Number).filter((p) => Number.isInteger(p) && p > 0))];
+  const deadline = Date.now() + Math.max(200, Number(timeoutMs) || 2000);
+  while (Date.now() < deadline) {
+    const states = await Promise.all(validPorts.map((p) => probeTcpPort(p, '127.0.0.1', 120)));
+    if (states.every((up) => !up)) return true;
+    await sleep(60);
+  }
+  return false;
+}
+
+function spawnDetachedKernelProcess(binPath, args, { workDir, logFile, safePaths = '' }) {
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  rotateLogIfNeeded(logFile);
+  const outFd = fs.openSync(logFile, 'a');
+  try {
+    const c = spawn(binPath, args, {
+      cwd: workDir,
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      windowsHide: true,
+      env: safePaths ? { ...process.env, SAFE_PATHS: safePaths } : process.env,
+    });
+    c.unref();
+    return c.pid;
+  } finally {
+    fs.closeSync(outFd);
+  }
+}
+
+function killEngineProcessHard(pid, engine = null) {
+  const n = Number(pid);
+  if (process.platform === 'win32') {
+    if (Number.isInteger(n) && n > 0) {
+      spawnSync('taskkill', ['/PID', String(n), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+    }
+    if (engine === 'concord') {
+      spawnSync('taskkill', ['/IM', 'concord.exe', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 4000 });
+    }
+    return;
+  }
+  if (Number.isInteger(n) && n > 0) {
+    try { process.kill(n, 'SIGTERM'); } catch {}
+    try { process.kill(n, 'SIGKILL'); } catch {}
+  }
+}
+
+async function verifyHandoverKernel({
+  ctlAddr, secret = '', mixedPort, officePort, expectTun = false,
+  targetEngine = 'mihomo', timeoutMs = 8000,
+} = {}) {
+  const deadline = Date.now() + Math.max(1000, Number(timeoutMs) || 8000);
+  let lastFailures = [];
+  let lastVersion = null;
+  let lastTunInfo = null;
+  while (true) {
+    const failures = [];
+    let version = null;
+    let configsData = null;
+    const [verOut, cfgOut, mixedUp, officeUp] = await Promise.all([
+      Promise.resolve().then(() => probeApi(ctlAddr, secret, '/version', 'GET', null, 1500)).catch((e) => ({ _err: e })),
+      Promise.resolve().then(() => probeApi(ctlAddr, secret, '/configs', 'GET', null, 1500)).catch((e) => ({ _err: e })),
+      mixedPort ? probeTcpPort(mixedPort, '127.0.0.1', 300) : Promise.resolve(true),
+      officePort ? probeTcpPort(officePort, '127.0.0.1', 300) : Promise.resolve(true),
+    ]);
+    if (verOut?._err) failures.push(`/version 不可达: ${verOut._err?.message || verOut._err}`);
+    else if (!verOut?.ok) failures.push(`/version HTTP ${verOut?.status ?? 'unknown'}`);
+    else { try { version = await verOut.json(); } catch { failures.push('/version 非法 JSON'); } }
+
+    if (cfgOut?._err) failures.push(`/configs 不可达: ${cfgOut._err?.message || cfgOut._err}`);
+    else if (!cfgOut?.ok) failures.push(`/configs HTTP ${cfgOut?.status ?? 'unknown'}`);
+    else { try { configsData = await cfgOut.json(); } catch { failures.push('/configs 非法 JSON'); } }
+
+    if (mixedPort && !mixedUp) failures.push(`mixedPort(${mixedPort}) 尚未监听`);
+    if (officePort && !officeUp) failures.push(`officePort(${officePort}) 尚未监听`);
+
+    if (expectTun && configsData) {
+      if (!Boolean(configsData?.tun?.enable)) {
+        failures.push(`预期 tun.enable=true 但返回 ${String(configsData?.tun?.enable)}`);
+      } else if (process.platform === 'win32') {
+        lastTunInfo = probeWinTunAdapterUp();
+        if (!lastTunInfo.up) failures.push('Windows Wintun/TUN 网卡尚未 Up');
+      }
+    }
+    if (targetEngine === 'concord' && version && version.version) {
+      // Concord 返回 v0.1.x；容忍版本串格式，仅记录
+      lastVersion = version;
+    } else if (version) {
+      lastVersion = version;
+    }
+
+    if (failures.length === 0) {
+      return { ok: true, version: lastVersion, tunAdapter: lastTunInfo?.name || null, tunVerified: !expectTun || Boolean(configsData?.tun?.enable) };
+    }
+    lastFailures = failures;
+    if (Date.now() >= deadline) break;
+    await sleep(120);
+  }
+  const err = new Error(`8 秒死人开关校验失败: ${lastFailures.join('; ')}`);
+  err.failures = lastFailures;
+  throw err;
+}
+
+export async function cmdEngineHandover(specPath) {
+  if (!specPath || !fs.existsSync(specPath)) throw new Error(`未找到引擎原子交接描述文件: ${specPath}`);
+  const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+  const writeResult = (obj) => {
+    if (spec.resultFile) atomicWriteFileSync(spec.resultFile, `${JSON.stringify(obj, null, 2)}\n`);
+    return obj;
+  };
+  const ctlPort = Number(String(spec.ctlAddr || '127.0.0.1:19090').split(':')[1]) || 19090;
+  const portsToRelease = [ctlPort, spec.mixedPort, spec.officePort].filter(Boolean);
+  const tCutoverStart = Date.now();
+  let newPid = null;
+
+  try {
+    // 1) 停止现役旧核（此刻已在高权限进程内，不会再有二次 UAC）
+    if (spec.prevPid) {
+      killEngineProcessHard(spec.prevPid, spec.prevEngine);
+    }
+    if (process.platform === 'win32') {
+      const stillPid = findWinHiNetPid(ctlPort);
+      if (stillPid) killEngineProcessHard(stillPid, spec.prevEngine);
+    }
+    await waitForPortsFree(portsToRelease, 2000);
+
+    // 2) 原子写入目标运行期配置并立即拉起目标引擎
+    atomicWriteFileSync(spec.liveConfigPath, fs.readFileSync(spec.stagedConfigPath));
+    newPid = spawnDetachedKernelProcess(spec.targetBin, spec.targetArgs, {
+      workDir: spec.workDir,
+      logFile: spec.logFile,
+      safePaths: spec.targetEngine === 'mihomo' ? spec.safePaths : '',
+    });
+
+    // 3) 8 秒死人开关强验（/version + mixedPort + officePort + TUN Up）
+    const verified = await verifyHandoverKernel({
+      ctlAddr: spec.ctlAddr,
+      secret: spec.secret,
+      mixedPort: spec.mixedPort,
+      officePort: spec.officePort,
+      expectTun: Boolean(spec.expectTun),
+      targetEngine: spec.targetEngine,
+      timeoutMs: Number(spec.deadmanTimeoutMs) || 8000,
+    });
+    const downtimeMs = Math.max(0, Date.now() - tCutoverStart);
+
+    // 若 Windows 提权或子进程复用，优先取控制口真实监听 PID
+    const finalPid = (process.platform === 'win32' ? findWinHiNetPid(ctlPort) : null) || newPid;
+    atomicWriteFileSync(spec.pidFile, `${finalPid}\n`);
+    atomicWriteFileSync(spec.metaFile, `${JSON.stringify({
+      pid: finalPid,
+      engine: spec.targetEngine,
+      controller: spec.ctlAddr,
+      secret: spec.secret || '',
+      mixedPort: spec.mixedPort,
+      officePort: spec.officePort,
+      configPath: spec.liveConfigPath,
+      logPath: spec.logFile,
+      sandbox: Boolean(spec.sandbox),
+      startedAt: new Date().toISOString(),
+    }, null, 2)}\n`);
+
+    return writeResult({
+      ok: true,
+      rolledBack: false,
+      engine: spec.targetEngine,
+      pid: finalPid,
+      prevPid: spec.prevPid || null,
+      downtimeMs,
+      version: verified.version,
+      tunAdapter: verified.tunAdapter,
+      tunVerified: verified.tunVerified,
+    });
+  } catch (err) {
+    // 死人开关触发：强杀失败新核 + 恢复 WeakHostSend + 立即拉起旧核 LKG 复验
+    if (newPid) killEngineProcessHard(newPid, spec.targetEngine);
+    const weakHost = spec.targetEngine === 'concord' ? restoreWinWeakHostSend() : { skipped: true, restored: [] };
+    await waitForPortsFree(portsToRelease, 2000);
+
+    let rollbackVerified = false;
+    let restoredPid = null;
+    let rollbackError = null;
+    try {
+      if (spec.lkgConfigPath && fs.existsSync(spec.lkgConfigPath)) {
+        atomicWriteFileSync(spec.liveConfigPath, fs.readFileSync(spec.lkgConfigPath));
+      }
+      if (spec.prevBin && fs.existsSync(spec.prevBin)) {
+        restoredPid = spawnDetachedKernelProcess(spec.prevBin, spec.prevArgs, {
+          workDir: spec.workDir,
+          logFile: spec.logFile,
+          safePaths: spec.prevEngine === 'mihomo' ? spec.safePaths : '',
+        });
+        await verifyHandoverKernel({
+          ctlAddr: spec.ctlAddr,
+          secret: spec.secret,
+          mixedPort: spec.mixedPort,
+          officePort: spec.officePort,
+          expectTun: Boolean(spec.expectTun),
+          targetEngine: spec.prevEngine,
+          timeoutMs: 8000,
+        });
+        const finalRestoredPid = (process.platform === 'win32' ? findWinHiNetPid(ctlPort) : null) || restoredPid;
+        restoredPid = finalRestoredPid;
+        atomicWriteFileSync(spec.pidFile, `${finalRestoredPid}\n`);
+        atomicWriteFileSync(spec.metaFile, `${JSON.stringify({
+          pid: finalRestoredPid,
+          engine: spec.prevEngine,
+          controller: spec.ctlAddr,
+          secret: spec.secret || '',
+          mixedPort: spec.mixedPort,
+          officePort: spec.officePort,
+          configPath: spec.liveConfigPath,
+          logPath: spec.logFile,
+          sandbox: Boolean(spec.sandbox),
+          startedAt: new Date().toISOString(),
+        }, null, 2)}\n`);
+        rollbackVerified = true;
+      } else {
+        rollbackError = `未找到旧核二进制: ${spec.prevBin}`;
+      }
+    } catch (rbErr) {
+      rollbackError = rbErr?.message || String(rbErr);
+    }
+
+    return writeResult({
+      ok: false,
+      rolledBack: rollbackVerified,
+      rollbackVerified,
+      rollbackError,
+      restoredPid,
+      weakHostRestored: weakHost.restored || [],
+      engine: spec.prevEngine,
+      error: err?.message || String(err),
+      failures: err?.failures || [],
+    });
+  } finally {
+    try { if (fs.existsSync(specPath)) fs.rmSync(specPath, { force: true }); } catch {}
+    try { if (spec.stagedConfigPath && fs.existsSync(spec.stagedConfigPath)) fs.rmSync(spec.stagedConfigPath, { force: true }); } catch {}
+  }
+}
+
+export async function cmdSwitchEngine({
+  rt = getRuntimePaths(),
+  genOpts = parseGenArgs([]),
+  targetEngine,
+  dryRunOnly = false,
+  rulesFile: explicitRulesFile = null,
+  ctlAddr: explicitCtlAddr = null,
+  secret: explicitSecret = null,
+  platform = process.platform,
+  deadmanTimeoutMs = 8000,
+  uacTimeoutMs = 90000,
+} = {}) {
+  const normTarget = String(targetEngine || '').trim().toLowerCase();
+  if (!VALID_ENGINES.includes(normTarget)) {
+    const err = new Error(`无效 engine: ${targetEngine}（仅支持 mihomo | concord）`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
+  const offset = Number(genOpts.portOffset) || 0;
+  const effectiveCtl = explicitCtlAddr || applyPortOffset(genOpts.portCtl, offset);
+  const effectiveMixed = applyPortOffset(genOpts.portMixed, offset);
+  const effectiveOffice = applyPortOffset(genOpts.portOffice, offset);
+  const effectiveSecret = explicitSecret !== null ? explicitSecret : (genOpts.secret || '');
+  const ctlPort = Number(String(effectiveCtl).split(':')[1]) || 19090;
+
+  const readablePath = resolveRulesFile(rulesFile);
+  const prevRaw = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
+  const prevObj = YAML.parse(prevRaw || '{}') || {};
+  const prevEngine = VALID_ENGINES.includes(String(prevObj.engine || '').toLowerCase()) ? String(prevObj.engine).toLowerCase() : 'mihomo';
+  const mergedObj = { ...prevObj, engine: normTarget };
+
+  fs.mkdirSync(rt.tmpDir, { recursive: true });
+  const nonce = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+  const tmpRules = path.join(rt.tmpDir, `engine-switch-rules-${nonce}.yaml`);
+  atomicWriteFileSync(tmpRules, YAML.stringify(mergedObj, { lineWidth: 0 }));
+
+  const steps = [];
+  try {
+    // Phase 0: 在线预热（现役内核 100% 在线，绝不触碰）
+    let targetBin = null;
+    try { targetBin = resolveBinaryPath(null, normTarget); } catch {}
+    if (!targetBin) {
+      await generateConfig({ ...genOpts, rulesFile: tmpRules, workDir: rt.dataDir });
+      return {
+        ok: false,
+        statusCode: dryRunOnly ? 200 : 400,
+        engine: normTarget,
+        dryRunOnly: Boolean(dryRunOnly),
+        binaryAvailable: false,
+        warnings: [],
+        error: `未找到 ${normTarget} 可执行文件，无法切换到 ${normTarget}`,
+      };
+    }
+
+    if (normTarget === 'concord' && rt.geoipMetadbFile && !fs.existsSync(rt.geoipMetadbFile)) {
+      const legacyMeta = path.join(process.env.DEV_CACHE?.trim() || path.join(os.homedir(), '.cache'), 'HiNetManager', 'geoip.metadb');
+      if (fs.existsSync(legacyMeta)) {
+        try { fs.copyFileSync(legacyMeta, rt.geoipMetadbFile); } catch {}
+      }
+      if (!dryRunOnly && !fs.existsSync(rt.geoipMetadbFile)) {
+        const err = new Error(`切换到 concord 前缺少必需的 geoip.metadb: ${rt.geoipMetadbFile}`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+
+    // dryRunOnly 仅跑 Stage 1（快且零端口占用），正式切换跑完整 Stage 1 + Stage 2（顺带预热 Windows Defender 冷扫描）
+    const dryRes = await runDryRun({ ...genOpts, rulesFile: tmpRules }, targetBin, rt, { sandbox: !dryRunOnly && !rt.sandbox });
+    steps.push(...(dryRes.steps || []));
+
+    if (dryRunOnly) {
+      return {
+        ok: true,
+        engine: normTarget,
+        dryRunOnly: true,
+        binaryAvailable: true,
+        warnings: dryRes.warnings || [],
+        steps,
+        summary: dryRes.summary,
+      };
+    }
+
+    // 正式热切换必须在配置写锁内执行，且 Hub :19091 全程常驻不重启
+    return await withConfigLock(rt, async () => {
+      const liveVer = await probeApi(effectiveCtl, effectiveSecret, '/version', 'GET', null, 1000).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const tSnap = Date.now();
+      const snap = createSnapshot(rt, rulesFile, `engine-switch:${prevEngine}->${normTarget}`, prevRaw);
+      saveLastKnownGood(rt, { configFile: rt.configFile, rulesFile, reason: `pre-engine-switch:${prevEngine}` });
+      steps.push({ name: 'snapshot_and_lkg_saved', ok: true, detail: snap.id, ms: Date.now() - tSnap });
+
+      const stagedConfigPath = path.join(rt.tmpDir, `handover-target-${nonce}.yaml`);
+      const tGen = Date.now();
+      const { summary } = await generateConfig({ ...genOpts, rulesFile: tmpRules, workDir: rt.workDir, out: stagedConfigPath });
+      steps.push({ name: 'stage_target_config', ok: true, detail: `rules=${summary.ruleCount}, policy=${summary.policyCount}`, ms: Date.now() - tGen });
+
+      // 若当前没有运行中的内核，直接写入 rulesFile 与 runtime-config.yaml 即可
+      if (!liveVer) {
+        atomicWriteFileSync(rulesFile, YAML.stringify(mergedObj, { lineWidth: 0 }));
+        atomicWriteFileSync(rt.configFile, fs.readFileSync(stagedConfigPath));
+        try { if (fs.existsSync(stagedConfigPath)) fs.rmSync(stagedConfigPath, { force: true }); } catch {}
+        return {
+          ok: true,
+          engine: normTarget,
+          dryRunOnly: false,
+          restarted: false,
+          hubTouched: false,
+          downtimeMs: 0,
+          warnings: dryRes.warnings || [],
+          steps,
+          summary,
+        };
+      }
+
+      const prevPid = readSinglePidFile(rt.pidFile)?.pid || (platform === 'win32' ? findWinHiNetPid(ctlPort) : null);
+      let prevBin = null;
+      try { prevBin = resolveBinaryPath(null, prevEngine); } catch {}
+      const expectTun = Boolean(summary.tunEnabled && !rt.sandbox && !genOpts.forceDisableTun);
+      const specPath = path.join(rt.tmpDir, `engine-handover-spec-${nonce}.json`);
+      const resultFile = path.join(rt.tmpDir, `engine-handover-result-${nonce}.json`);
+      const spec = {
+        targetEngine: normTarget,
+        targetBin,
+        targetArgs: buildKernelRunArgs(normTarget, rt.workDir, rt.configFile),
+        stagedConfigPath,
+        liveConfigPath: rt.configFile,
+        prevEngine,
+        prevBin,
+        prevArgs: buildKernelRunArgs(prevEngine, rt.workDir, rt.configFile),
+        prevPid,
+        lkgConfigPath: path.join(rt.lastKnownGoodDir, 'runtime-config.yaml'),
+        workDir: rt.workDir,
+        pidFile: rt.pidFile,
+        metaFile: rt.metaFile,
+        logFile: rt.logFile,
+        safePaths: buildSafePaths(rt, genOpts),
+        ctlAddr: effectiveCtl,
+        secret: effectiveSecret,
+        mixedPort: effectiveMixed,
+        officePort: effectiveOffice,
+        expectTun,
+        sandbox: Boolean(rt.sandbox),
+        deadmanTimeoutMs,
+        resultFile,
+      };
+      atomicWriteFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+
+      const tHandover = Date.now();
+      let handoverResult = null;
+      const needsElevation = !rt.sandbox && platform === 'win32' && !isWinAdmin();
+      if (needsElevation) {
+        // Phase 1：先提权，后动旧核！若用户取消 UAC，旧核 0ms 零触碰
+        const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
+        const psCmd = buildElevatedHandoverPsCmd(process.execPath, ctlScript, specPath);
+        const er = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { timeout: uacTimeoutMs });
+        if (fs.existsSync(resultFile)) {
+          try { handoverResult = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch {}
+        }
+        try { if (fs.existsSync(resultFile)) fs.rmSync(resultFile, { force: true }); } catch {}
+        try { if (fs.existsSync(specPath)) fs.rmSync(specPath, { force: true }); } catch {}
+        try { if (fs.existsSync(stagedConfigPath)) fs.rmSync(stagedConfigPath, { force: true }); } catch {}
+
+        if (!handoverResult) {
+          const cancelled = er.code === 1223 || /cancel|拒绝|取消|access is denied/i.test(er.stderr || '');
+          const err = new Error(cancelled
+            ? '用户取消或拒绝了 UAC 提权，已中止切换；现役核心未受任何影响（0ms 中断）。'
+            : `提权原子交接未能产出结果 (exit=${er.code}): ${er.stderr || 'unknown'}；现役核心未受影响。`);
+          err.code = cancelled ? 'UAC_CANCELLED' : 'ELEVATED_HANDOVER_FAILED';
+          err.statusCode = cancelled ? 409 : 500;
+          err.steps = [...steps, { name: 'elevated_atomic_handover', ok: false, detail: err.message, ms: Date.now() - tHandover }];
+          throw err;
+        }
+      } else {
+        handoverResult = await cmdEngineHandover(specPath);
+        try { if (fs.existsSync(resultFile)) fs.rmSync(resultFile, { force: true }); } catch {}
+      }
+
+      if (!handoverResult.ok) {
+        steps.push({
+          name: 'atomic_handover',
+          ok: false,
+          detail: `${handoverResult.error} (已自动回滚=${Boolean(handoverResult.rolledBack)})`,
+          ms: Date.now() - tHandover,
+        });
+        const err = new Error(`切换至 ${normTarget} 失败：${handoverResult.error}`);
+        err.code = 'ENGINE_HANDOVER_FAILED';
+        err.autoRolledBack = Boolean(handoverResult.rolledBack);
+        err.rollbackSource = 'last-known-good';
+        err.rollbackError = handoverResult.rollbackError || null;
+        err.steps = steps;
+        throw err;
+      }
+
+      steps.push({
+        name: 'atomic_handover',
+        ok: true,
+        detail: `PID ${handoverResult.prevPid ?? '-'} -> ${handoverResult.pid}, 中断=${handoverResult.downtimeMs}ms${handoverResult.tunAdapter ? `, TUN=${handoverResult.tunAdapter}` : ''}`,
+        ms: Date.now() - tHandover,
+      });
+
+      // Phase 2: 切换成功后才更新 hinet-rules.yaml 与 LKG（Hub :19091 零重启）
+      atomicWriteFileSync(rulesFile, YAML.stringify(mergedObj, { lineWidth: 0 }));
+      saveLastKnownGood(rt, { configFile: rt.configFile, rulesFile, reason: `engine-switch:${normTarget}` });
+      return {
+        ok: true,
+        engine: normTarget,
+        dryRunOnly: false,
+        restarted: true,
+        hubTouched: false,
+        pid: handoverResult.pid,
+        prevPid: handoverResult.prevPid,
+        downtimeMs: handoverResult.downtimeMs,
+        version: handoverResult.version,
+        tunAdapter: handoverResult.tunAdapter,
+        tunVerified: handoverResult.tunVerified,
+        snapshotId: snap.id,
+        warnings: dryRes.warnings || [],
+        steps,
+        summary,
+      };
+    }, { reason: `engine-switch:${normTarget}` });
+  } finally {
+    try { if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true }); } catch {}
+  }
 }
 
 export function ensureDesktopTrayRunning(rt, hubPort = DEFAULT_HUB_PORT, {

@@ -219,9 +219,11 @@ echo        "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
 call :LAUNCH_KERNEL
 
 ping -n 3 127.0.0.1 >nul
-tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul
-if errorlevel 1 (
-  echo [ERROR] 未检测到 HiNetManager.exe 存活，请右键以管理员身份运行 rescue.cmd 或执行 --diag 查看日志。
+set "ALIVE_CORE=0"
+tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "ALIVE_CORE=1"
+tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "ALIVE_CORE=1"
+if "%ALIVE_CORE%"=="0" (
+  echo [ERROR] 未检测到 HiNetManager.exe / concord.exe 存活，请右键以管理员身份运行 rescue.cmd 或执行 --diag 查看日志。
   exit /b 1
 )
 echo [OK] HiNetManager 核心已使用 last-known-good 配置重新拉起。

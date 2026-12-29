@@ -13,7 +13,7 @@ import {
   simulateTraffic, VALID_ENGINES, validateRustRegex,
 } from './core/config.mjs';
 import {
-  atomicWriteFileSync, cmdDoctor, cmdRollback, cmdStart, cmdStop, getRuntimePaths, listSnapshots,
+  atomicWriteFileSync, cmdDoctor, cmdRollback, cmdSwitchEngine, getRuntimePaths, listSnapshots,
   readSinglePidFile, resolveBinaryPath, runDryRun, safeApplyAndReload, withConfigLock,
 } from './core/lifecycle.mjs';
 import { execFileAsync } from './core/sys.mjs';
@@ -508,73 +508,20 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     },
     'POST /api/engine': async (req, res) => {
       const body = await readBody(req);
-      const targetEngine = String(body.engine || '').trim().toLowerCase();
-      const dryRunOnly = Boolean(body.dryRunOnly);
-      if (!VALID_ENGINES.includes(targetEngine)) {
-        return sendJson(res, 400, { ok: false, error: `无效 engine: ${body.engine}（仅支持 mihomo | concord）` });
+      const result = await cmdSwitchEngine({
+        rt,
+        genOpts,
+        targetEngine: body.engine,
+        dryRunOnly: Boolean(body.dryRunOnly),
+        rulesFile,
+        ctlAddr,
+        secret,
+      });
+      if (!body.dryRunOnly && result.ok) {
+        doctorCache.invalidate();
+        overviewCache.invalidate();
       }
-      const readablePath = resolveRulesFile(rulesFile);
-      const prevRaw = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
-      const prevObj = YAML.parse(prevRaw || '{}') || {};
-      const merged = mergeEditableRules(prevObj, { engine: targetEngine });
-      const tmpRules = path.join(rt.tmpDir, `engine-check-${process.pid}-${Date.now()}.yaml`);
-      fs.mkdirSync(rt.tmpDir, { recursive: true });
-      atomicWriteFileSync(tmpRules, YAML.stringify(merged, { lineWidth: 0 }));
-      try {
-        let binPath = null;
-        try { binPath = resolveBinaryPath(null, targetEngine); } catch {}
-        if (!binPath) {
-          // 仍先验证配置生成与护栏，再明确返回二进制缺失
-          await generateConfig({ ...genOpts, rulesFile: tmpRules, workDir: rt.dataDir });
-          return sendJson(res, dryRunOnly ? 200 : 400, {
-            ok: false,
-            engine: targetEngine,
-            dryRunOnly,
-            binaryAvailable: false,
-            warnings: [],
-            error: `未找到 ${targetEngine} 可执行文件，无法切换到 ${targetEngine}`,
-          });
-        }
-        const dryRes = await runDryRun({ ...genOpts, rulesFile: tmpRules }, binPath, rt, { sandbox: false });
-        if (dryRunOnly) {
-          return sendJson(res, 200, {
-            ok: true,
-            engine: targetEngine,
-            dryRunOnly: true,
-            binaryAvailable: true,
-            warnings: dryRes.warnings || [],
-            steps: dryRes.steps || [],
-            summary: dryRes.summary,
-          });
-        }
-        // 受控切换：写入 engine 后若核心运行中则平滑切换，失败回滚规则文件
-        return await withConfigLock(rt, async () => {
-          atomicWriteFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }));
-          try {
-            const ver = await fetchKernel(ctlAddr, secret, '/version', 'GET', null, 800).catch(() => null);
-            if (ver) {
-              await cmdStop(rt, [], port);
-              const started = await cmdStart(false, true, binPath, [
-                ...(rt.dataDir ? ['--data-dir', rt.dataDir] : []),
-                '--rules', rulesFile,
-                ...(offset ? ['--port-offset', String(offset)] : []),
-                ...(genOpts.forceDisableTun ? ['--force-disable-tun'] : []),
-              ], rt, port);
-              doctorCache.invalidate();
-              overviewCache.invalidate();
-              return sendJson(res, 200, { ok: true, engine: targetEngine, dryRunOnly: false, restarted: true, warnings: dryRes.warnings || [], steps: dryRes.steps || [], pid: started.pid });
-            }
-            doctorCache.invalidate();
-            overviewCache.invalidate();
-            return sendJson(res, 200, { ok: true, engine: targetEngine, dryRunOnly: false, restarted: false, warnings: dryRes.warnings || [], steps: dryRes.steps || [] });
-          } catch (err) {
-            if (prevRaw) atomicWriteFileSync(rulesFile, prevRaw);
-            throw err;
-          }
-        }, { reason: `hub:engine-switch:${targetEngine}` });
-      } finally {
-        if (fs.existsSync(tmpRules)) fs.rmSync(tmpRules, { force: true });
-      }
+      return sendJson(res, Number.isInteger(result.statusCode) ? result.statusCode : 200, result);
     },
     'POST /api/homeport/verify': async (req, res) => {
       const t0 = Date.now();
