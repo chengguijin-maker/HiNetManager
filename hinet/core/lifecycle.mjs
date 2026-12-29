@@ -132,7 +132,7 @@ export function probeBinaryEngine(binPath) {
       const r = spawnSync(resolved, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 1500 });
       const out = `${r.stdout || ''}\n${r.stderr || ''}`.trim();
       if (/mihomo/i.test(out)) detected = 'mihomo';
-      else if (/^\d+\.\d+\.\d+/m.test(out)) detected = 'concord';
+      else if (/^\d+\.\d+\.\d+/m.test(out) || /session token:\s*missing/i.test(out)) detected = 'concord';
     } catch {}
   }
   binEngineCache.set(cacheKey, detected);

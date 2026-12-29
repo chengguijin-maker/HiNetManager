@@ -162,7 +162,7 @@ jobs:
         run: |
           BIN_PATH="concord/target/${TARGET}/release/${BIN_NAME}"
           test -f "$BIN_PATH"
-          "$BIN_PATH" --version
+          "$BIN_PATH" run --help
           printf "rules:\n  - MATCH,DIRECT\n" > "$RUNNER_TEMP/smoke.yaml"
           "$BIN_PATH" -t -c "$RUNNER_TEMP/smoke.yaml"
 
