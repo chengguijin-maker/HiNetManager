@@ -1370,13 +1370,33 @@ test('AC-5.3: GET / serves hub-ui-next/dist/index.html by default and GET /?ui=l
 });
 
 test('AC-4.6: Concord tun0 adapter detection & Windows Strong Host (WeakHostSend=Disabled) anti-loopback guard', async () => {
-  const { isExpectedWinTunAdapter } = await import('../core/lifecycle.mjs');
+  const { isExpectedWinTunAdapter, probeWinTunAdapterFromInterfaces } = await import('../core/lifecycle.mjs');
   assert.equal(isExpectedWinTunAdapter({ Name: 'tun0', InterfaceDescription: 'Wintun Userspace Tunnel' }), true);
   assert.equal(isExpectedWinTunAdapter({ Name: 'tun0', InterfaceDescription: 'Generic Tunnel' }), true);
   assert.equal(isExpectedWinTunAdapter({ Name: 'Meta', InterfaceDescription: 'Wintun Userspace Tunnel' }), true);
   assert.equal(isExpectedWinTunAdapter({ Name: 'utun3', InterfaceDescription: 'utun' }), true);
   assert.equal(isExpectedWinTunAdapter({ Name: '办公', InterfaceDescription: 'Realtek PCIe GBE Family Controller #2' }), false);
   assert.equal(isExpectedWinTunAdapter({ Name: 'NET', InterfaceDescription: 'Realtek PCIe GBE Family Controller' }), false);
+
+  const tunByName = probeWinTunAdapterFromInterfaces({
+    NET: [{ address: '192.168.3.4', family: 'IPv4', internal: false }],
+    tun0: [{ address: '198.18.0.1', family: 'IPv4', internal: false }],
+  });
+  assert.equal(tunByName.up, true);
+  assert.equal(tunByName.name, 'tun0');
+
+  const tunByCidr = probeWinTunAdapterFromInterfaces({
+    NET: [{ address: '192.168.3.4', family: 'IPv4', internal: false }],
+    CustomTunnel: [{ address: '198.18.0.1', family: 'IPv4', internal: false }],
+  });
+  assert.equal(tunByCidr.up, true);
+  assert.equal(tunByCidr.name, 'CustomTunnel');
+
+  const noTun = probeWinTunAdapterFromInterfaces({
+    NET: [{ address: '192.168.3.4', family: 'IPv4', internal: false }],
+    '办公': [{ address: '10.11.92.49', family: 'IPv4', internal: false }],
+  });
+  assert.equal(noTun.up, false);
 
   // 严禁把非 TUN 物理网卡的 WeakHostSend 误设为 Enabled（否则导致 Windows 忽略 interface-name，触发 TUN 回环风暴与办公超时）
   for (const rel of ['hinet/core/lifecycle.mjs', 'hinet/core/sys.mjs', 'hinet/rescue.cmd']) {

@@ -1036,17 +1036,21 @@ export function isExpectedWinTunAdapter(adapter) {
     || /Wintun|WireGuard|Meta|Concord/i.test(desc);
 }
 
+export function probeWinTunAdapterFromInterfaces(ifaces = os.networkInterfaces()) {
+  for (const [name, addrs] of Object.entries(ifaces || {})) {
+    const v4 = (addrs || []).filter((a) => !a.internal && (a.family === 'IPv4' || a.family === 4));
+    const hasTunCidr = v4.some((a) => /^198\.1[89]\./.test(String(a.address || '')));
+    if (isExpectedWinTunAdapter({ Name: name }) || hasTunCidr) {
+      return { checked: true, up: true, name, addresses: v4.map((a) => a.address) };
+    }
+  }
+  return { checked: true, up: false, name: null, addresses: [] };
+}
+
 function probeWinTunAdapterUp() {
   if (process.platform !== 'win32') return { checked: false, up: true, name: null };
-  const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and ($_.Name -eq 'Meta' -or $_.Name -match '^(tun\\d*|utun\\d*)$' -or $_.Name -match 'Concord|Wintun|utun' -or $_.InterfaceDescription -match 'Wintun|WireGuard|Meta|Concord') } | Select-Object -First 1 -Property Name,Status,InterfaceDescription; if($a){ $a | ConvertTo-Json -Compress }";
-  const r = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 4000 });
-  if (r.status !== 0 || !String(r.stdout || '').trim()) return { checked: true, up: false, name: null };
-  try {
-    const d = JSON.parse(String(r.stdout || '').trim());
-    return { checked: true, up: String(d?.Status || '').toLowerCase() === 'up', name: d?.Name || null, description: d?.InterfaceDescription || null };
-  } catch {
-    return { checked: true, up: false, name: null };
-  }
+  // 直接调用原生 Win32 GetAdaptersAddresses（<1ms），彻底规避 PowerShell WMI Get-NetAdapter 在 Wintun 创建期卡顿 4s+ 超时
+  return probeWinTunAdapterFromInterfaces(os.networkInterfaces());
 }
 
 // Windows 双网卡强主机模型（Strong Host）护栏：非 TUN 物理网卡（办公/NET）必须保持 WeakHostSend=Disabled，
@@ -1172,6 +1176,11 @@ export async function cmdEngineHandover(specPath) {
   const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
   const writeResult = (obj) => {
     if (spec.resultFile) atomicWriteFileSync(spec.resultFile, `${JSON.stringify(obj, null, 2)}\n`);
+    try {
+      const auditLog = path.join(path.dirname(spec.logFile || path.join(spec.workDir || '.', 'logs', 'HiNetManager.log')), 'engine-handover.log');
+      fs.mkdirSync(path.dirname(auditLog), { recursive: true });
+      fs.appendFileSync(auditLog, `${new Date().toISOString()} ${JSON.stringify({ targetEngine: spec.targetEngine, prevEngine: spec.prevEngine, ...obj })}\n`, 'utf8');
+    } catch {}
     return obj;
   };
   const ctlPort = Number(String(spec.ctlAddr || '127.0.0.1:19090').split(':')[1]) || 19090;
@@ -1329,7 +1338,7 @@ export async function cmdSwitchEngine({
   ctlAddr: explicitCtlAddr = null,
   secret: explicitSecret = null,
   platform = process.platform,
-  deadmanTimeoutMs = 8000,
+  deadmanTimeoutMs = 12000,
   uacTimeoutMs = 90000,
 } = {}) {
   const normTarget = String(targetEngine || '').trim().toLowerCase();

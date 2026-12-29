@@ -203,7 +203,7 @@ export const hinetApi = {
     }>('/api/engine', {
       method: 'POST',
       body: JSON.stringify({ engine, dryRunOnly }),
-      timeoutMs: 45000,
+      timeoutMs: 110000,
     }),
   switchProxy: (group: string, name: string) =>
     request<{ ok: boolean; group: string; name: string }>(

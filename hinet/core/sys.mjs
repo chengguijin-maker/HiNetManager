@@ -227,7 +227,7 @@ export async function querySysProxyAsync() {
 export function findWinHiNetPid(ctlPort = 19090) {
   if (process.platform !== 'win32') return null;
   const portNum = Number(ctlPort) || 19090;
-  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
+  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager','concord' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
   const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   const pid = Number((res.stdout || '').trim());
   return Number.isInteger(pid) && pid > 0 ? pid : null;
