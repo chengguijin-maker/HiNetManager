@@ -1057,6 +1057,7 @@ async function spawnHubDetached(rt, genOpts, effectiveCtl, hubPort) {
   const effectiveRulesFile = genOpts.rulesFile || rt.rulesFile;
   const hubArgs = [
     hubScript, '--port', String(hubPort), '--ctl', effectiveCtl,
+    ...(genOpts.platform ? ['--platform', genOpts.platform] : []),
     ...(rt.sandbox ? ['--sandbox', '--sandbox-dir', rt.sandboxDir] : (rt.dataDir ? ['--data-dir', rt.dataDir] : [])),
     ...(effectiveRulesFile ? ['--rules', effectiveRulesFile] : []),
     ...(genOpts.portOffset ? ['--port-offset', String(genOpts.portOffset)] : []),

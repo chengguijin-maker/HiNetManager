@@ -310,9 +310,10 @@ function computeConfigDiff(prevObj = {}, nextObj = {}) {
 }
 
 async function listNetworkAdaptersInfo(genOpts) {
-  const facts = await loadNetworkFactsAsync({ ...genOpts, skipAdapterProbe: true });
+  const probeWin = process.platform === 'win32' || genOpts?.platform === 'windows';
+  const facts = await loadNetworkFactsAsync({ ...genOpts, skipAdapterProbe: !probeWin });
   const adapters = [];
-  if (process.platform === 'win32') {
+  if (probeWin) {
     const up = await probeWindowsUpAdaptersAsync();
     for (const name of up || []) {
       const role = name.toLowerCase() === String(facts.officeIf || '').toLowerCase()
@@ -320,7 +321,8 @@ async function listNetworkAdaptersInfo(genOpts) {
         : (name.toLowerCase() === String(facts.publicIf || '').toLowerCase() ? 'public' : (/meta|wintun/i.test(name) ? 'tun' : 'other'));
       adapters.push({ name, status: 'Up', role });
     }
-  } else {
+  }
+  if (adapters.length === 0) {
     const ifaces = os.networkInterfaces() || {};
     for (const [name, list] of Object.entries(ifaces)) {
       const ipv4 = (list || []).find((x) => x.family === 'IPv4' && !x.internal)?.address || (list || []).find((x) => x.family === 'IPv4')?.address || '';
@@ -902,12 +904,13 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
 }
 
 export function parseHubCliArgs(argv = process.argv.slice(2)) {
-  const out = { sandbox: false, sandboxDir: null, dataDir: null, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
+  const out = { sandbox: false, sandboxDir: null, dataDir: null, platform: null, port: 19091, ctlAddr: '127.0.0.1:19090', rulesFile: null, portOffset: 0, forceDisableTun: false, secret: '' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--sandbox') out.sandbox = true;
     else if (a === '--sandbox-dir' && i + 1 < argv.length) { out.sandbox = true; out.sandboxDir = path.resolve(argv[++i]); }
     else if (a === '--data-dir' && i + 1 < argv.length) out.dataDir = path.resolve(argv[++i]);
+    else if (a === '--platform' && i + 1 < argv.length) out.platform = String(argv[++i]).trim().toLowerCase();
     else if (a === '--port' && i + 1 < argv.length) out.port = Number(argv[++i]) || 19091;
     else if (a === '--ctl' && i + 1 < argv.length) out.ctlAddr = argv[++i];
     else if (a === '--rules' && i + 1 < argv.length) out.rulesFile = path.resolve(argv[++i]);
@@ -925,6 +928,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     ? getRuntimePaths(cli.sandboxDir || path.join(path.dirname(cli.rulesFile || ''), '.'), { dataDir: cli.dataDir })
     : getRuntimePaths(null, { dataDir: cli.dataDir });
   const genOpts = parseGenArgs([
+    ...(cli.platform ? ['--platform', cli.platform] : []),
     ...(cli.dataDir ? ['--data-dir', cli.dataDir] : []),
     ...(cli.rulesFile ? ['--rules', cli.rulesFile] : []),
     ...(cli.portOffset ? ['--port-offset', String(cli.portOffset)] : []),
