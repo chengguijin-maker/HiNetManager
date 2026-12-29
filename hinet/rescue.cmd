@@ -9,6 +9,12 @@ set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "BIN_DIR=%SCRIPT_DIR%\bin"
 set "HINET_EXE=%BIN_DIR%\HiNetManager.exe"
+set "CORE_ENGINE=mihomo"
+if exist "%HINET_EXE%.engine" (
+  for /f "usebackq delims=" %%E in ("%HINET_EXE%.engine") do (
+    if /I "%%E"=="concord" set "CORE_ENGINE=concord"
+  )
+)
 
 if defined HINET_DATA_DIR (
   set "DATA_DIR=%HINET_DATA_DIR%"
@@ -126,21 +132,24 @@ echo [WARN] 无效选项: %CHOICE%
 goto :MENU
 
 :STOP_HINET_KERNEL
-echo [STEP] 检查并停止残留 HiNetManager.exe / concord.exe 进程...
+echo [STEP] 检查并停止残留 HiNetManager.exe / concord.exe / mihomo.exe 进程...
 set "HAS_CORE=0"
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
 tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq mihomo.exe" 2>nul | find /I "mihomo.exe" >nul && set "HAS_CORE=1"
 if "%HAS_CORE%"=="0" (
-  echo [INFO] 当前未检测到运行中的 HiNetManager.exe / concord.exe。
+  echo [INFO] 当前未检测到运行中的 HiNetManager.exe / concord.exe / mihomo.exe。
   exit /b 0
 )
 
 taskkill /IM HiNetManager.exe /F >nul 2>&1
 taskkill /IM concord.exe /F >nul 2>&1
+taskkill /IM mihomo.exe /F >nul 2>&1
 ping -n 2 127.0.0.1 >nul
 set "HAS_CORE=0"
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
 tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq mihomo.exe" 2>nul | find /I "mihomo.exe" >nul && set "HAS_CORE=1"
 if "%HAS_CORE%"=="0" (
   echo [OK] 已停止运行中的核心进程。
   exit /b 0
@@ -148,18 +157,20 @@ if "%HAS_CORE%"=="0" (
 
 echo [WARN] 普通权限无法终止提权运行的核心进程，尝试提权停止...
 if defined GSUDO_EXE goto :STOP_WITH_GSUDO
-powershell -NoProfile -Command "Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/IM','HiNetManager.exe','/IM','concord.exe','/F') -Verb RunAs -WindowStyle Hidden -Wait" >nul 2>&1
+powershell -NoProfile -Command "Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/IM','HiNetManager.exe','/IM','concord.exe','/IM','mihomo.exe','/F') -Verb RunAs -WindowStyle Hidden -Wait" >nul 2>&1
 goto :STOP_VERIFY
 
 :STOP_WITH_GSUDO
 "%GSUDO_EXE%" taskkill /IM HiNetManager.exe /F >nul 2>&1
 "%GSUDO_EXE%" taskkill /IM concord.exe /F >nul 2>&1
+"%GSUDO_EXE%" taskkill /IM mihomo.exe /F >nul 2>&1
 
 :STOP_VERIFY
 ping -n 2 127.0.0.1 >nul
 set "HAS_CORE=0"
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "HAS_CORE=1"
 tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "HAS_CORE=1"
+tasklist /FI "IMAGENAME eq mihomo.exe" 2>nul | find /I "mihomo.exe" >nul && set "HAS_CORE=1"
 if "%HAS_CORE%"=="0" (
   echo [OK] 已通过提权停止核心进程。
   exit /b 0
@@ -175,18 +186,22 @@ exit /b 0
 :LAUNCH_KERNEL
 net session >nul 2>&1
 if not errorlevel 1 (
-  start "HiNetManager-Rescue" /MIN "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
+  if /I "%CORE_ENGINE%"=="concord" (
+    start "HiNetManager-Rescue" /MIN "%HINET_EXE%" run -d "%CACHE_DIR%" -c "%LKG_CFG%"
+  ) else (
+    start "HiNetManager-Rescue" /MIN "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
+  )
   exit /b 0
 )
 echo [WARN] 当前非管理员权限，TUN 模式需要管理员提权。
 if defined GSUDO_EXE goto :LAUNCH_WITH_GSUDO
 echo [INFO] 尝试通过 UAC 提权并在提权环境内注入 SAFE_PATHS 后拉起核心（如被拦截，请右键以管理员身份运行 rescue.cmd）...
-powershell -NoProfile -Command "$sq=[string][char]39; $inner='$env:SAFE_PATHS='+$sq+$env:SAFE_PATHS.Replace($sq,$sq+$sq)+$sq+'; Start-Process -FilePath '+$sq+$env:HINET_EXE.Replace($sq,$sq+$sq)+$sq+' -ArgumentList @('+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-f'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+') -WindowStyle Minimized'; $enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-EncodedCommand',$enc) -Verb RunAs -Wait"
+powershell -NoProfile -Command "$sq=[string][char]39; $argPart=if($env:CORE_ENGINE -eq 'concord'){ '@('+$sq+'run'+$sq+','+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-c'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+')' } else { '@('+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-f'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+')' }; $inner='$env:SAFE_PATHS='+$sq+$env:SAFE_PATHS.Replace($sq,$sq+$sq)+$sq+'; Start-Process -FilePath '+$sq+$env:HINET_EXE.Replace($sq,$sq+$sq)+$sq+' -ArgumentList '+$argPart+' -WindowStyle Minimized'; $enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-EncodedCommand',$enc) -Verb RunAs -Wait"
 exit /b %errorlevel%
 
 :LAUNCH_WITH_GSUDO
 echo [INFO] 检测到 gsudo，尝试提权并在提权环境内注入 SAFE_PATHS 后拉起核心...
-powershell -NoProfile -Command "$sq=[string][char]39; $inner='$env:SAFE_PATHS='+$sq+$env:SAFE_PATHS.Replace($sq,$sq+$sq)+$sq+'; Start-Process -FilePath '+$sq+$env:HINET_EXE.Replace($sq,$sq+$sq)+$sq+' -ArgumentList @('+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-f'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+') -WindowStyle Minimized'; $enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); Start-Process -FilePath $env:GSUDO_EXE -ArgumentList @('powershell.exe','-NoProfile','-WindowStyle','Hidden','-EncodedCommand',$enc) -WindowStyle Hidden -Wait"
+powershell -NoProfile -Command "$sq=[string][char]39; $argPart=if($env:CORE_ENGINE -eq 'concord'){ '@('+$sq+'run'+$sq+','+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-c'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+')' } else { '@('+$sq+'-d'+$sq+','+$sq+$env:CACHE_DIR.Replace($sq,$sq+$sq)+$sq+','+$sq+'-f'+$sq+','+$sq+$env:LKG_CFG.Replace($sq,$sq+$sq)+$sq+')' }; $inner='$env:SAFE_PATHS='+$sq+$env:SAFE_PATHS.Replace($sq,$sq+$sq)+$sq+'; Start-Process -FilePath '+$sq+$env:HINET_EXE.Replace($sq,$sq+$sq)+$sq+' -ArgumentList '+$argPart+' -WindowStyle Minimized'; $enc=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); Start-Process -FilePath $env:GSUDO_EXE -ArgumentList @('powershell.exe','-NoProfile','-WindowStyle','Hidden','-EncodedCommand',$enc) -WindowStyle Hidden -Wait"
 exit /b %errorlevel%
 
 :DO_RESTORE
@@ -204,7 +219,11 @@ if not exist "%LKG_CFG%" (
 
 echo [STEP] 先离线校验 last-known-good 配置（校验失败绝不停止现役核心）...
 set "SAFE_PATHS=%SAFE_PATHS%"
-"%HINET_EXE%" -t -d "%CACHE_DIR%" -f "%LKG_CFG%"
+if /I "%CORE_ENGINE%"=="concord" (
+  "%HINET_EXE%" -t -c "%LKG_CFG%"
+) else (
+  "%HINET_EXE%" -t -d "%CACHE_DIR%" -f "%LKG_CFG%"
+)
 if errorlevel 1 (
   echo [ERROR] last-known-good 配置校验失败，已中止恢复（未停止现役核心）。
   echo [HINT] 如当前断网，请执行 "rescue.cmd --native" 退回 Windows 原生双网卡联网。
@@ -214,16 +233,21 @@ if errorlevel 1 (
 call :STOP_HINET_KERNEL
 if errorlevel 1 exit /b 1
 
-echo [STEP] 配置校验通过，正在离线拉起核心:
-echo        "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
+echo [STEP] 配置校验通过，正在离线拉起核心（%CORE_ENGINE%）:
+if /I "%CORE_ENGINE%"=="concord" (
+  echo        "%HINET_EXE%" run -d "%CACHE_DIR%" -c "%LKG_CFG%"
+) else (
+  echo        "%HINET_EXE%" -d "%CACHE_DIR%" -f "%LKG_CFG%"
+)
 call :LAUNCH_KERNEL
 
 ping -n 3 127.0.0.1 >nul
 set "ALIVE_CORE=0"
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul | find /I "HiNetManager.exe" >nul && set "ALIVE_CORE=1"
 tasklist /FI "IMAGENAME eq concord.exe" 2>nul | find /I "concord.exe" >nul && set "ALIVE_CORE=1"
+tasklist /FI "IMAGENAME eq mihomo.exe" 2>nul | find /I "mihomo.exe" >nul && set "ALIVE_CORE=1"
 if "%ALIVE_CORE%"=="0" (
-  echo [ERROR] 未检测到 HiNetManager.exe / concord.exe 存活，请右键以管理员身份运行 rescue.cmd 或执行 --diag 查看日志。
+  echo [ERROR] 未检测到 HiNetManager.exe / concord.exe / mihomo.exe 存活，请右键以管理员身份运行 rescue.cmd 或执行 --diag 查看日志。
   exit /b 1
 )
 echo [OK] HiNetManager 核心已使用 last-known-good 配置重新拉起。
@@ -270,9 +294,10 @@ exit /b 0
 echo.
 echo ==================== HiNetManager 快速离线诊断 ====================
 echo.
-echo [1/6] 进程状态 (HiNetManager.exe / concord.exe / HiNetDesktop.exe):
+echo [1/6] 进程状态 (HiNetManager.exe / concord.exe / mihomo.exe / HiNetDesktop.exe):
 tasklist /FI "IMAGENAME eq HiNetManager.exe" 2>nul
 tasklist /FI "IMAGENAME eq concord.exe" 2>nul
+tasklist /FI "IMAGENAME eq mihomo.exe" 2>nul
 tasklist /FI "IMAGENAME eq HiNetDesktop.exe" 2>nul
 
 echo.

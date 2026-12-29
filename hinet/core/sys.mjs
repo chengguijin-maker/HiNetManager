@@ -140,7 +140,7 @@ function buildWinBatchPs(officeIf, publicIf) {
     '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;',
     '$l=@{};',
     'Get-NetTCPConnection -State Listen -EA SilentlyContinue|ForEach-Object{$p=[int]$_.OwningProcess;if(-not $l.ContainsKey($p)){$l[$p]=@()};$l[$p]+=[int]$_.LocalPort};',
-    '$hm=@(Get-Process -Name "HiNetManager","concord" -EA SilentlyContinue|ForEach-Object{$id=[int]$_.Id;[pscustomobject]@{pid=$id;name=[string]$_.ProcessName;listeningPorts=@($l[$id])}});',
+    '$hm=@(Get-Process -Name "HiNetManager","concord","mihomo" -EA SilentlyContinue|ForEach-Object{$id=[int]$_.Id;[pscustomobject]@{pid=$id;name=[string]$_.ProcessName;listeningPorts=@($l[$id])}});',
     '$hd=(Get-Process -Name "HiNetDesktop" -EA SilentlyContinue|Measure-Object).Count;',
     '$ad=@{};$tunSt=$null;Get-NetAdapter -EA SilentlyContinue|ForEach-Object{$ad[$_.Name]=[string]$_.Status;if($_.Name -eq "Meta" -or $_.Name -match "^(tun\\d*|utun\\d*)$" -or ($null -eq $tunSt -and $_.InterfaceDescription -match "Wintun|WireGuard|Meta|Concord")){$tunSt=[string]$_.Status}};',
     '$wh=@(Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue|Where-Object{$_.InterfaceAlias -notmatch "Meta|Wintun|Concord|Loopback|^tun\\d*$|^utun\\d*$" -and $_.WeakHostSend -eq "Enabled"}|Select-Object -ExpandProperty InterfaceAlias -Unique);',
@@ -227,7 +227,7 @@ export async function querySysProxyAsync() {
 export function findWinHiNetPid(ctlPort = 19090) {
   if (process.platform !== 'win32') return null;
   const portNum = Number(ctlPort) || 19090;
-  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager','concord' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
+  const ps = `$p=(Get-NetTCPConnection -LocalPort ${portNum} -State Listen -EA SilentlyContinue|Select -First 1 -Expand OwningProcess);if($p){$p}else{Get-Process -Name 'HiNetManager','concord','mihomo' -EA SilentlyContinue|Select -First 1 -Expand Id}`;
   const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   const pid = Number((res.stdout || '').trim());
   return Number.isInteger(pid) && pid > 0 ? pid : null;

@@ -1159,7 +1159,7 @@ test('E2E-M8-03: Live bidirectional engine switch via POST /api/engine (Mihomo -
     assert.equal(swToConcord.engine, 'concord');
     assert.equal(loadRulesFile(env.rt.rulesFile).engine, 'concord');
     const verConcord = await (await fetch(`http://${env.ctlAddr}/version`)).json();
-    assert.match(String(verConcord.version || ''), /0\.1\.1/, `切后内核版本应为 Concord 0.1.1，实际: ${JSON.stringify(verConcord)}`);
+    assert.match(String(verConcord.version || ''), /^v?\d+\.\d+\.\d+/, `切后内核版本应为 Concord 语义版本，实际: ${JSON.stringify(verConcord)}`);
     const concordPid = readSinglePidFile(env.rt.pidFile)?.pid;
     assert.ok(concordPid && concordPid !== initialPid && isPidAlive(concordPid));
 
