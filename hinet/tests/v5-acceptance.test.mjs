@@ -976,9 +976,50 @@ test('AC-3.6: POST /api/homeport/verify returns { ok, enabled, durationMs, check
     assert.equal(typeof dOn.ok, 'boolean');
     assert.ok(Number.isInteger(dOn.durationMs) && dOn.durationMs >= 0);
     assert.ok(Array.isArray(dOn.checks) && dOn.checks.length > 0, 'enabled homeport verify must return non-empty checks');
+
+    // 3) 在线模式下延迟探测成功返回 ok=true，延迟探测失败绝不假绿
+    const rLiveOk = await fetch(`http://127.0.0.1:${hub.port}/api/homeport/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offlineOnly: false }),
+    });
+    assert.equal(rLiveOk.status, 200);
+    const dLiveOk = await rLiveOk.json();
+    assert.equal(dLiveOk.ok, true);
+    assert.equal(dLiveOk.checks.find((c) => c.id === 'kernel_chain_probe')?.status, 'pass');
   } finally {
     await hub.close();
     await mockKernel.close();
+  }
+
+  // 延迟失败时必须标红（防假绿）
+  const failKernel = await startMockKernel((_req, res, u) => {
+    if (u.pathname === '/proxies') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        proxies: {
+          '🪜 住宅前置跳板': { type: 'Selector', now: 'HK-01', all: ['HK-01'] },
+          '🏠 静态住宅出口': { type: 'Socks5', now: '' },
+        },
+      }));
+    }
+    res.writeHead(504, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ message: 'timeout' }));
+  });
+  const failHub = await startHubServer({ port: 0, rt, rulesFile, ctlAddr: failKernel.addr });
+  try {
+    const rFail = await fetch(`http://127.0.0.1:${failHub.port}/api/homeport/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offlineOnly: false }),
+    });
+    assert.equal(rFail.status, 200);
+    const dFail = await rFail.json();
+    assert.equal(dFail.ok, false, 'live homeport verify must NOT report false-green when delay probe fails');
+    assert.equal(dFail.checks.find((c) => c.id === 'kernel_chain_probe')?.status, 'fail');
+  } finally {
+    await failHub.close();
+    await failKernel.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

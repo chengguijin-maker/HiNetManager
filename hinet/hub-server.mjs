@@ -678,17 +678,26 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         });
       } else {
         const chainOk = Boolean(jumpEntry && resEntry);
-        let delayDetail = '';
+        let liveProbeOk = true;
+        let delayDetail = offlineOnly ? '（离线核验，未做实测延迟）' : '';
         if (chainOk && !offlineOnly) {
           const delayRes = await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(HOMEPORT_PROXY_NAME)}/delay?timeout=5000&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`, 'GET', null, 6500).catch((e) => ({ _err: e?.message || String(e) }));
-          if (delayRes && !delayRes._err && delayRes.delay != null) delayDetail = `, 实测延迟=${delayRes.delay}ms`;
+          if (delayRes && !delayRes._err && Number(delayRes.delay) > 0) {
+            delayDetail = `, 实测延迟=${delayRes.delay}ms`;
+          } else {
+            liveProbeOk = false;
+            delayDetail = `, 住宅出口实测不可达: ${delayRes?._err || '无延迟响应'}`;
+          }
         }
+        const finalOk = chainOk && liveProbeOk;
         checks.push({
           id: 'kernel_chain_probe',
-          name: '内核链式代理注册状态',
-          ok: chainOk,
-          status: chainOk ? 'pass' : 'fail',
-          detail: chainOk ? `跳板当前=${jumpEntry.now || '已就绪'}, 住宅节点已注册${delayDetail}` : '内核尚未加载 🪜 住宅前置跳板 或 🏠 静态住宅出口（请先应用配置）',
+          name: '内核链式代理注册与连通状态',
+          ok: finalOk,
+          status: finalOk ? 'pass' : 'fail',
+          detail: chainOk
+            ? `跳板当前=${jumpEntry.now || '已就绪'}, 住宅节点已注册${delayDetail}`
+            : '内核尚未加载 🪜 住宅前置跳板 或 🏠 静态住宅出口（请先应用配置）',
           ms: Date.now() - c4Start,
         });
       }
