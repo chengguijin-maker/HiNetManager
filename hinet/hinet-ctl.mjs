@@ -80,7 +80,11 @@ async function main() {
     out = await cmdDevSandbox(act, explicitBin, pass);
   } else if (sub === 'desktop') out = await cmdDesktop(pass);
   else if (sub === '__spawn-detached') out = cmdSpawnDetached(pass[0]);
-  else if (sub === '__engine-handover') out = await cmdEngineHandover(pass[0]);
+  else if (sub === '__engine-handover') {
+    out = await cmdEngineHandover(pass[0]);
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(out?.ok ? 0 : 1);
+  }
   else if (sub === 'switch-engine') {
     let targetEng = '';
     let dryOnly = false;

@@ -1024,7 +1024,9 @@ export function buildElevatedLaunchPsCmd(nodePath, ctlScript, specPath) {
 
 export function buildElevatedHandoverPsCmd(nodePath, ctlScript, specPath) {
   const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
-  return `try { $p = Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__engine-handover',${q(specPath)}) -Verb RunAs -WindowStyle Hidden -PassThru -Wait; exit ([int]$p.ExitCode) } catch { Write-Error $_.Exception.Message; exit 1223 }`;
+  // 严禁加 -Wait：Windows Start-Process -Verb RunAs -Wait 会卡在子进程派生的常驻守护进程（concord.exe/HiNetManager.exe）句柄上；
+  // 去掉 -Wait 后 UAC 放行即返回 0，由调用方轮询原子落盘的 resultFile（ms 级返回，绝不卡死）。
+  return `try { Start-Process -FilePath ${q(nodePath)} -ArgumentList @(${q(ctlScript)},'__engine-handover',${q(specPath)}) -Verb RunAs -WindowStyle Hidden; exit 0 } catch { Write-Error $_.Exception.Message; exit 1223 }`;
 }
 
 export function isExpectedWinTunAdapter(adapter) {
@@ -1481,12 +1483,21 @@ export async function cmdSwitchEngine({
       let handoverResult = null;
       const needsElevation = !rt.sandbox && platform === 'win32' && !isWinAdmin();
       if (needsElevation) {
-        // Phase 1：先提权，后动旧核！若用户取消 UAC，旧核 0ms 零触碰
+        // Phase 1：先提权，后动旧核！若用户取消 UAC，旧核 0ms 零触碰；UAC 放行后轮询原子落盘的 resultFile
         const ctlScript = path.join(REPO_ROOT, 'hinet', 'hinet-ctl.mjs');
         const psCmd = buildElevatedHandoverPsCmd(process.execPath, ctlScript, specPath);
         const er = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', psCmd], { timeout: uacTimeoutMs });
-        if (fs.existsSync(resultFile)) {
-          try { handoverResult = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch {}
+        if (er.ok) {
+          const pollDeadline = Date.now() + Math.max(25000, Number(deadmanTimeoutMs || 12000) * 2 + 8000);
+          while (Date.now() < pollDeadline) {
+            if (fs.existsSync(resultFile)) {
+              try {
+                handoverResult = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+                break;
+              } catch {}
+            }
+            await sleep(150);
+          }
         }
         try { if (fs.existsSync(resultFile)) fs.rmSync(resultFile, { force: true }); } catch {}
         try { if (fs.existsSync(specPath)) fs.rmSync(specPath, { force: true }); } catch {}
