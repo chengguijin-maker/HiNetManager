@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowDown,
-  ArrowUp,
   Command,
   History,
   Home,
@@ -32,7 +30,6 @@ import type {
 } from './types/hinet';
 import { ApiError, hinetApi, normalizeConfig } from './lib/api';
 import { computeConfigDiff } from './lib/diff';
-import { formatBytesRate } from './lib/validators';
 import { useTheme } from './hooks/useTheme';
 import { useKernelStreams } from './hooks/useKernelStreams';
 import { ToastContainer } from './components/ui/ToastContainer';
@@ -152,7 +149,6 @@ export function App() {
             .then((d) => setDoctor(d.doctor))
             .catch(() => {});
         }
-        // 顺带采集活跃连接进程名用于 P3 Combobox 自动补全
         hinetApi
           .getConnections(40)
           .then((c) => {
@@ -182,7 +178,6 @@ export function App() {
     isDiagnosticsActive: activeView === 'diagnostics',
   });
 
-  // 局部状态更新函数（彻底消除旧 UI 切卡片重置表单草稿的 Bug）
   const patchDraftConfig = useCallback((updater: (prev: HinetConfig) => HinetConfig) => {
     setDraftConfig((prev) => (prev ? updater(prev) : prev));
   }, []);
@@ -222,30 +217,30 @@ export function App() {
   const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Monitor;
 
   return (
-    <div className="flex h-full overflow-hidden">
-      {/* 左侧导航栏（桌面固定 228px / 窄屏抽屉） */}
+    <div className="flex h-full overflow-hidden bg-[var(--surface-0)]">
+      {/* 极简 FlClash 侧栏（宽 204px，与画布同底色） */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden"
+          className="fixed inset-0 z-30 bg-black/40 lg:hidden"
           onClick={() => setMobileNavOpen(false)}
         />
       )}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[228px] surface-card border-r flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`fixed inset-y-0 left-0 z-40 w-[204px] bg-[var(--surface-0)] border-r md-divider flex flex-col transition-transform lg:static lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0 shadow-2xl lg:shadow-none' : '-translate-x-full'
         }`}
       >
-        <div className="px-4 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
+        <div className="px-4 h-[56px] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <div className="h-8 w-8 rounded-2xl bg-[var(--primary-container)] text-[var(--on-primary-container)] flex items-center justify-center shrink-0">
               <ShieldCheck className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-bold tracking-tight truncate">HiNetManager</div>
-              <div className="text-[10px] text-slate-500 flex items-center gap-1.5">
+              <div className="text-sm font-semibold tracking-tight truncate">HiNetManager</div>
+              <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1.5 tabular">
                 <span className={`h-1.5 w-1.5 rounded-full ${running ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                <span className="truncate tabular">
-                  {running ? `PID ${overview?.status?.pid ?? '-'}` : '核心离线'}
+                <span className="truncate">
+                  {running ? `PID ${overview?.status?.pid ?? '-'}` : '离线'}
                 </span>
               </div>
             </div>
@@ -253,14 +248,15 @@ export function App() {
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="lg:hidden rounded-lg p-1 text-slate-400"
+            className="lg:hidden md-btn-ghost !p-1"
+            aria-label="关闭菜单"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* 侧栏导航列表 */}
-        <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
+        {/* Material You 药丸导航项 */}
+        <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-1">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeView === item.id;
@@ -272,10 +268,10 @@ export function App() {
                   setActiveView(item.id);
                   setMobileNavOpen(false);
                 }}
-                className={`w-full flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-2 rounded-full px-3.5 py-2.5 text-xs transition-colors cursor-pointer ${
                   active
-                    ? 'bg-blue-600/12 text-blue-700 dark:bg-blue-500/18 dark:text-blue-300 font-semibold'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                    ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] font-medium'
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
@@ -295,106 +291,68 @@ export function App() {
           })}
         </nav>
 
-        {/* 侧栏底部实时速率 + 切换旧版入口 */}
-        <div className="p-3 border-t border-slate-200/80 dark:border-slate-800 space-y-2 text-[11px]">
-          <div className="rounded-xl p-2.5 surface-muted space-y-1 font-mono tabular">
-            <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
-              <span className="inline-flex items-center gap-1">
-                <ArrowUp className="h-3 w-3" /> 上传
-              </span>
-              <span>{formatBytesRate(latestRate.up)}</span>
-            </div>
-            <div className="flex items-center justify-between text-blue-600 dark:text-blue-400">
-              <span className="inline-flex items-center gap-1">
-                <ArrowDown className="h-3 w-3" /> 下载
-              </span>
-              <span>{formatBytesRate(latestRate.down)}</span>
-            </div>
-          </div>
+        {/* 底部唯一轻量化旧版 UI 入口 */}
+        <div className="px-3 py-3">
           <a
             href="/?ui=legacy"
-            className="flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="w-full md-btn-ghost !justify-start !px-3.5 !py-2 !text-[11px] !text-[var(--text-muted)]"
           >
-            <History className="h-3 w-3" />
-            切换旧版 UI (Legacy)
+            <History className="h-3.5 w-3.5" />
+            <span>旧版 UI</span>
           </a>
         </div>
       </aside>
 
       {/* 右侧主区域 */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* 52px 毛玻璃固定顶栏 */}
-        <header className="h-[52px] shrink-0 glass-bar px-3 sm:px-5 flex items-center justify-between gap-2 z-20">
+        {/* 56px 透底极简毛玻璃顶栏（无硬底边） */}
+        <header className="h-[56px] shrink-0 glass-bar px-4 sm:px-7 flex items-center justify-between gap-3 z-20">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden rounded-lg p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="lg:hidden md-btn-ghost !p-1.5"
               aria-label="打开菜单"
             >
               <Menu className="h-4 w-4" />
             </button>
 
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
-                currentEngine === 'concord'
-                  ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                  : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-              }`}
-            >
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3 py-1 text-[11px] font-semibold uppercase text-[var(--text-primary)]">
+              <span className={`h-1.5 w-1.5 rounded-full ${running ? 'bg-emerald-500' : 'bg-rose-500'}`} />
               {currentEngine}
             </span>
 
             {isSandbox && (
-              <span className="rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-[11px] font-medium">
+              <span className="rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 px-2.5 py-1 text-[11px] font-medium">
                 沙箱模式
               </span>
             )}
-
-            <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
-              <span className={`h-2 w-2 rounded-full ${degradedSingleNic ? 'bg-rose-500' : 'bg-blue-500'}`} />
-              办公 {degradedSingleNic ? '离线' : 'Up'}
-              <span className="opacity-40">|</span>
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              NET Up
-            </span>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setCmdOpen(true)}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 cursor-pointer"
+              className="hidden sm:inline-flex md-btn-tonal !py-1.5 !px-3 text-[var(--text-secondary)]"
             >
               <Command className="h-3.5 w-3.5" />
               <span>快捷指令</span>
-              <kbd className="rounded bg-slate-200/70 dark:bg-slate-800 px-1 text-[10px]">⌘K</kbd>
+              <kbd className="rounded-full bg-[var(--surface-1)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">⌘K</kbd>
             </button>
 
             <button
               type="button"
               onClick={cycleTheme}
               title={`外观主题: ${theme}`}
-              className="rounded-xl border border-slate-300 dark:border-slate-700 p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="md-btn-tonal !p-2"
             >
               <ThemeIcon className="h-4 w-4" />
             </button>
 
-            <a
-              href="/?ui=legacy"
-              className="hidden xl:inline-flex items-center rounded-xl border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-            >
-              旧版 UI
-            </a>
-
             <button
               type="button"
               onClick={() => setApplyOpen(true)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer shadow-xs ${
-                isDirty
-                  ? 'bg-blue-600 hover:bg-blue-700 text-white ring-2 ring-blue-500/30'
-                  : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90'
-              }`}
+              className={isDirty ? 'md-btn-primary' : 'md-btn-tonal'}
             >
               <Play className="h-3.5 w-3.5" />
               <span>{isDirty ? `预览并应用 (${diffs.length})` : '校验与应用'}</span>
@@ -403,11 +361,11 @@ export function App() {
         </header>
 
         {/* 主视图滚动容器 */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
-          <div className="max-w-7xl mx-auto">
+        <main className="flex-1 overflow-y-auto p-5 sm:p-7">
+          <div className="max-w-6xl mx-auto">
             {!draftConfig ? (
-              <div className="surface-card rounded-2xl p-12 text-center text-sm text-slate-400">
-                正在连接 HiNetManager 本地控制面...
+              <div className="tonal-card p-12 text-center text-sm text-[var(--text-muted)]">
+                正在连接本地控制面...
               </div>
             ) : (
               <>
@@ -574,7 +532,7 @@ export function App() {
         </main>
       </div>
 
-      {/* 全局浮层：通知、命令面板、Diff 安全提交抽屉、3 步初始化向导 */}
+      {/* 全局浮层 */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       <CommandPalette
         open={cmdOpen}

@@ -1,19 +1,14 @@
 import {
-  Activity,
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   Building2,
+  ChevronRight,
   Cpu,
   Globe,
   Home,
   Layers,
   Rocket,
-  ShieldAlert,
-  ShieldCheck,
   Wand2,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import type {
   AdapterInfo,
@@ -44,7 +39,7 @@ interface DashboardViewProps {
 
 function TrafficSparkline({ points }: { points: TrafficPoint[] }) {
   const w = 420;
-  const h = 92;
+  const h = 86;
   const data = points.length >= 2 ? points : [{ ts: 0, up: 0, down: 0 }, { ts: 1, up: 0, down: 0 }];
   const maxVal = Math.max(1024, ...data.map((p) => Math.max(p.up, p.down)));
 
@@ -59,21 +54,21 @@ function TrafficSparkline({ points }: { points: TrafficPoint[] }) {
   };
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-24 overflow-visible">
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-[86px] overflow-visible">
       <defs>
         <linearGradient id="gradDown" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#3b82f6" stopOpacity="0.32" />
-          <stop offset="100%" stopColor="#3b82f6" stopOpacity="0.02" />
+          <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.26" />
+          <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.01" />
         </linearGradient>
         <linearGradient id="gradUp" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+          <stop offset="0%" stopColor="#10b981" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#10b981" stopOpacity="0.01" />
         </linearGradient>
       </defs>
       <path d={buildPath('down', true)} fill="url(#gradDown)" />
-      <path d={buildPath('down', false)} fill="none" stroke="#3b82f6" strokeWidth="2" />
+      <path d={buildPath('down', false)} fill="none" stroke="var(--primary)" strokeWidth="2" strokeLinecap="round" />
       <path d={buildPath('up', true)} fill="url(#gradUp)" />
-      <path d={buildPath('up', false)} fill="none" stroke="#10b981" strokeWidth="1.75" />
+      <path d={buildPath('up', false)} fill="none" stroke="#10b981" strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   );
 }
@@ -96,11 +91,11 @@ export function DashboardView({
   const tunLabel =
     config.takeover_mode === 'tun'
       ? isConcord
-        ? 'TUN (Rust 用户态栈)'
-        : `TUN (${config.tun.stack})`
+        ? 'TUN · Rust'
+        : `TUN · ${config.tun.stack}`
       : config.takeover_mode === 'system_proxy'
         ? '系统代理'
-        : '纯端口监听';
+        : '纯端口';
 
   const dnsSafe = overview?.runtimeDnsSummary?.directNameserverRemoved !== false;
   const policyCount = overview?.runtimeDnsSummary?.policyCount ?? 0;
@@ -135,216 +130,49 @@ export function DashboardView({
 
   return (
     <div className="space-y-5">
-      {/* 顶部快速欢迎与向导横幅 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">流量主线与全局概览</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            四路分流实时状态 · 双网卡安全隔离 · {isConcord ? 'Concord Rust 内核' : 'Mihomo 内核'}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenWizard}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer"
-        >
-          <Wand2 className="h-3.5 w-3.5" />
+      {/* 极简页头 */}
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold tracking-tight">流量主线与全局概览</h1>
+        <button type="button" onClick={onOpenWizard} className="md-btn-tonal">
+          <Wand2 className="h-3.5 w-3.5 text-[var(--primary)]" />
           3 步初始化向导
         </button>
       </div>
 
-      {/* 交互式 4 路流量链路拓扑图 */}
-      <div className="surface-card rounded-2xl p-4 sm:p-5">
-        <div className="flex items-center justify-between mb-3">
-          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-            <Activity className="h-3.5 w-3.5 text-blue-500" />
-            交互式流量链路拓扑（点击任意节点直达配置）
-          </div>
-          <span className="text-[11px] text-slate-400">
-            {config.homeport.enabled ? '已启用 4 路分流（含链式住宅）' : '当前 3 路分流（链式住宅未开启）'}
-          </span>
-        </div>
-
-        <div className="grid lg:grid-cols-[1fr_auto_1fr_auto_1.45fr] items-center gap-3">
-          {/* 1. 入口层 */}
-          <button
-            type="button"
-            onClick={() => onNavigate('routing')}
-            className="text-left rounded-xl p-3.5 surface-muted hover:border-blue-500/60 transition-all cursor-pointer group"
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                <Cpu className="h-3.5 w-3.5 text-blue-500" />
-                ① 入口接管
-              </span>
-              <span className="rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 px-2 py-0.5 text-[10px] font-medium">
-                {tunLabel}
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular space-y-0.5">
-              <div>主代理口 :{overview?.status?.mixedPort || 17890} · 办公口 :{overview?.status?.officePort || 17820}</div>
-              <div>
-                P2 专道 {config.app_listeners.length} 条
-                {config.homeport.enabled && config.homeport.local_port ? ` + 住宅 :${config.homeport.local_port}` : ''}
-              </div>
-            </div>
-          </button>
-
-          <ArrowRight className="hidden lg:block h-4 w-4 text-slate-400 mx-auto" />
-
-          {/* 2. 规则与 DNS 引擎 */}
-          <button
-            type="button"
-            onClick={() => onNavigate('routing')}
-            className="text-left rounded-xl p-3.5 surface-muted hover:border-blue-500/60 transition-all cursor-pointer"
-          >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                <Layers className="h-3.5 w-3.5 text-indigo-500" />
-                ② 分流与 DNS
-              </span>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                  dnsSafe
-                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {dnsSafe ? 'DoH 防投毒正常' : '需重载'}
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular space-y-0.5">
-              <div>P1–P6 分层 · Policy {policyCount} 条 · redir-host</div>
-              <div>场景: {config.profile_mode === 'cn_anti_gfw' ? '绕过大陆+防投毒' : '公司直连默认'}</div>
-            </div>
-          </button>
-
-          <ArrowRight className="hidden lg:block h-4 w-4 text-slate-400 mx-auto" />
-
-          {/* 3. 四路色标出口 */}
-          <div className="grid sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onNavigate('routing')}
-              className={`text-left rounded-xl p-2.5 border transition-all cursor-pointer ${
-                degradedSingleNic
-                  ? 'border-rose-500/40 bg-rose-500/10'
-                  : 'border-blue-500/35 bg-blue-500/10 hover:border-blue-500'
-              }`}
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-blue-700 dark:text-blue-300">
-                <span className="flex items-center gap-1">
-                  <Building2 className="h-3.5 w-3.5" />
-                  办公内网
-                </span>
-                <span className="text-[10px]">{degradedSingleNic ? '已拒绝' : '蓝通道'}</span>
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                {degradedSingleNic ? 'fail-closed 防外泄' : `${officeAdapter?.name || config.office_if || '办公'} 网卡直出`}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('routing')}
-              className="text-left rounded-xl p-2.5 border border-emerald-500/35 bg-emerald-500/10 hover:border-emerald-500 transition-all cursor-pointer"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                <span className="flex items-center gap-1">
-                  <Globe className="h-3.5 w-3.5" />
-                  国内直连
-                </span>
-                <span className="text-[10px]">绿通道</span>
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                {publicAdapter?.name || config.public_if || 'NET'} 物理直出
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('proxies')}
-              className="text-left rounded-xl p-2.5 border border-violet-500/35 bg-violet-500/10 hover:border-violet-500 transition-all cursor-pointer"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-violet-700 dark:text-violet-300">
-                <span className="flex items-center gap-1">
-                  <Rocket className="h-3.5 w-3.5" />
-                  海外代理
-                </span>
-                <span className="text-[10px]">紫通道</span>
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                {overview?.kernel?.overseasNow || '未连接'}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onNavigate('homeport')}
-              className={`text-left rounded-xl p-2.5 border transition-all cursor-pointer ${
-                config.homeport.enabled
-                  ? 'border-amber-500/45 bg-amber-500/12 hover:border-amber-500'
-                  : 'border-dashed border-slate-300 dark:border-slate-700 opacity-75 hover:opacity-100'
-              }`}
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-amber-700 dark:text-amber-300">
-                <span className="flex items-center gap-1">
-                  <Home className="h-3.5 w-3.5" />
-                  链式住宅
-                </span>
-                <span className="text-[10px]">{config.homeport.enabled ? '琥珀链' : '未启用'}</span>
-              </div>
-              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                {config.homeport.enabled
-                  ? `${config.homeport.dialer_proxy} → ${config.homeport.server || '未填'}`
-                  : '点击启用 Claude/支付住宅'}
-              </div>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* 实时速率 + 快捷分段模式控制 */}
+      {/* 第 1 行：FlClash 标志性 2 列主 Widget（实时吞吐 + 运行模式） */}
       <div className="grid lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 surface-card rounded-2xl p-4 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-semibold text-slate-500">实时吞吐速率</span>
-            <div className="flex items-center gap-3 text-xs font-mono tabular">
-              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+        <div className="lg:col-span-5 tonal-card !rounded-[24px] p-5 flex flex-col justify-between gap-3">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-xs font-medium text-[var(--text-muted)]">实时吞吐速率</span>
+            <div className="flex items-center gap-3 font-mono text-xs tabular">
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                 <ArrowUp className="h-3.5 w-3.5" />
                 {formatBytesRate(latestRate.up)}
               </span>
-              <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
+              <span className="inline-flex items-center gap-1 text-[var(--primary)] font-semibold">
                 <ArrowDown className="h-3.5 w-3.5" />
                 {formatBytesRate(latestRate.down)}
               </span>
             </div>
           </div>
+
           <TrafficSparkline points={trafficHistory} />
-          <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-            <span className="flex items-center gap-1.5">
-              {degradedSingleNic ? (
-                <>
-                  <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-                  办公网卡离线 · fail-closed 保护中
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                  双网卡与防泄漏护栏正常
-                </>
-              )}
+
+          <div className="pt-2.5 border-t md-divider flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className={`h-1.5 w-1.5 rounded-full ${degradedSingleNic ? 'bg-amber-500' : 'bg-emerald-500'}`} />
+              {degradedSingleNic ? '办公离线 · 防泄漏保护' : '双网卡在线'}
             </span>
-            <span className="inline-flex items-center gap-1">
-              {wsStatus === 'connected' ? <Wifi className="h-3 w-3 text-emerald-500" /> : <WifiOff className="h-3 w-3 text-amber-500" />}
-              {wsStatus === 'connected' ? '实时流已连' : wsStatus}
+            <span className="inline-flex items-center gap-1.5">
+              <span className={`h-1.5 w-1.5 rounded-full ${wsStatus === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              {wsStatus === 'connected' ? '实时流' : wsStatus}
             </span>
           </div>
         </div>
 
-        <div className="lg:col-span-7 surface-card rounded-2xl p-4 space-y-4">
-          <div>
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">接管模式（局部草稿，绝不覆盖其他修改）</div>
+        <div className="lg:col-span-7 tonal-card !rounded-[24px] p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[var(--text-muted)]">接管模式</div>
             <SegmentedControl
               options={takeoverOptions}
               value={config.takeover_mode}
@@ -352,8 +180,8 @@ export function DashboardView({
               showDetailsToggle
             />
           </div>
-          <div className="pt-3 border-t border-slate-200/70 dark:border-slate-800">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">默认分流场景</div>
+          <div className="pt-3.5 border-t md-divider space-y-2">
+            <div className="text-xs font-medium text-[var(--text-muted)]">默认分流场景</div>
             <SegmentedControl
               options={profileOptions}
               value={config.profile_mode}
@@ -364,25 +192,133 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* 实时事件流摘要 */}
-      <div className="surface-card rounded-2xl p-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-            实时事件流（最近 12 条）
-          </span>
+      {/* 第 2 行：精简入口胶囊 + 四路出站 Tonal 卡片（零彩色外框） */}
+      <div className="tonal-card p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold">出站与链路状态</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('routing')}
+              className="tonal-pill"
+            >
+              <Cpu className="h-3.5 w-3.5 text-[var(--primary)]" />
+              <span>① 入口接管</span>
+              <span className="text-[var(--text-muted)] tabular">
+                {tunLabel} · :{overview?.status?.mixedPort || 17890}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('routing')}
+              className="tonal-pill"
+            >
+              <Layers className="h-3.5 w-3.5 text-indigo-500" />
+              <span>② 分流与 DNS</span>
+              <span className="text-[var(--text-muted)] tabular">
+                {dnsSafe ? `DoH · ${policyCount} 策略` : '需重载'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('routing')}
+            className="tonal-block hover:bg-[var(--surface-hover)] p-4 text-left transition-colors cursor-pointer group space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                <span className={`h-2 w-2 rounded-full ${degradedSingleNic ? 'bg-rose-500' : 'bg-blue-500'}`} />
+                <Building2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                办公内网
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity" />
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              {degradedSingleNic ? 'fail-closed 已拒绝' : `${officeAdapter?.name || config.office_if || '办公'} 网卡`}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('routing')}
+            className="tonal-block hover:bg-[var(--surface-hover)] p-4 text-left transition-colors cursor-pointer group space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                <Globe className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                国内直连
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity" />
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              {publicAdapter?.name || config.public_if || 'NET'} 物理直出
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('proxies')}
+            className="tonal-block hover:bg-[var(--surface-hover)] p-4 text-left transition-colors cursor-pointer group space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                <span className="h-2 w-2 rounded-full bg-violet-500" />
+                <Rocket className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+                海外代理
+              </span>
+              <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition-opacity" />
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              {overview?.kernel?.overseasNow || '未连接'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('homeport')}
+            className="tonal-block hover:bg-[var(--surface-hover)] p-4 text-left transition-colors cursor-pointer group space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                <span className={`h-2 w-2 rounded-full ${config.homeport.enabled ? 'bg-amber-500' : 'bg-slate-400'}`} />
+                <Home className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                链式住宅
+              </span>
+              <span className="text-[10px] text-[var(--text-muted)]">
+                {config.homeport.enabled ? '琥珀链' : '未启用'}
+              </span>
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              {config.homeport.enabled
+                ? `${config.homeport.dialer_proxy} → ${config.homeport.server || '待配置'}`
+                : '点击配置静态住宅'}
+            </div>
+          </button>
+        </div>
+      </div>
+
+      {/* 第 3 行：紧凑实时事件流（最近 8 条） */}
+      <div className="tonal-card p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-sm font-semibold">实时事件流</span>
           <button
             type="button"
             onClick={() => onNavigate('diagnostics')}
-            className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            className="md-btn-ghost !text-xs !text-[var(--primary)]"
           >
-            查看完整日志与连接审计 →
+            完整日志与审计
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="rounded-xl surface-muted p-3 h-40 overflow-y-auto font-mono text-[11px] space-y-1">
+        <div className="tonal-block p-3.5 h-32 overflow-y-auto font-mono text-[11px] space-y-1">
           {logs.length === 0 ? (
-            <div className="text-slate-400 py-8 text-center">等待内核实时日志推送...</div>
+            <div className="text-[var(--text-muted)] py-8 text-center">等待实时日志...</div>
           ) : (
-            logs.slice(-12).map((l) => (
+            logs.slice(-8).map((l) => (
               <div
                 key={l.id}
                 className={`truncate ${
@@ -390,7 +326,7 @@ export function DashboardView({
                     ? 'text-rose-600 dark:text-rose-400'
                     : l.type === 'warning'
                       ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-slate-600 dark:text-slate-300'
+                      : 'text-[var(--text-secondary)]'
                 }`}
               >
                 <span className="opacity-50 mr-2 tabular">{l.ts}</span>

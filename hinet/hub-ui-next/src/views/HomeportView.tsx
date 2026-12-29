@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
-  ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ClipboardPaste,
   Copy,
   Download,
@@ -70,6 +72,7 @@ export function HomeportView({
   const [pasteInput, setPasteInput] = useState('');
   const [authSource, setAuthSource] = useState<'cred' | 'local'>(hp.cred_id ? 'cred' : 'local');
   const [expandedGroup, setExpandedGroup] = useState<HomeportGroupId | null>(null);
+  const [customDomainsOpen, setCustomDomainsOpen] = useState(hp.custom_domains.length > 0);
   const [verifying, setVerifying] = useState(false);
   const [verifyReport, setVerifyReport] = useState<HomeportVerifyResponse | null>(null);
 
@@ -168,116 +171,124 @@ export function HomeportView({
   };
 
   const totalDomainsCount = collectSelectedDomains(hp).length;
+  const expandedGroupObj = useMemo(
+    () => HOMEPORT_GROUPS.find((g) => g.id === expandedGroup) || null,
+    [expandedGroup]
+  );
 
   return (
     <div className="space-y-5">
-      {/* 标题与总开关 */}
+      {/* 顶行：极简标题与总开关胶囊 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight flex items-center gap-2">
-            <Home className="h-5 w-5 text-amber-500" />
-            链式住宅代理（Homeport）
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            高速机场作跳板 → 静态住宅固定出口 → Claude / AI / Google / Stripe 防风控（严格避开 P5 办公内网域）
-          </p>
-        </div>
+        <h1 className="text-lg sm:text-xl font-semibold tracking-tight flex items-center gap-2.5 text-[var(--text-primary)]">
+          <Home className="h-5 w-5 text-amber-500" />
+          链式住宅代理（Homeport）
+        </h1>
 
-        <label className="inline-flex items-center gap-2.5 surface-card rounded-xl px-3.5 py-2 cursor-pointer">
-          <span className="text-xs font-semibold">
-            {hp.enabled ? '链式住宅已开启' : '链式住宅已停用'}
-          </span>
+        <label
+          className={`inline-flex items-center gap-2.5 rounded-full px-4 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+            hp.enabled
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              : 'tonal-card text-[var(--text-secondary)]'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full ${hp.enabled ? 'bg-amber-500' : 'bg-slate-400/60'}`}
+          />
+          <span>{hp.enabled ? '链式住宅已开启' : '链式住宅已停用'}</span>
           <input
             type="checkbox"
             checked={hp.enabled}
             onChange={(e) => patchHp({ enabled: e.target.checked })}
-            className="h-4 w-4 accent-amber-500 cursor-pointer"
+            className="h-3.5 w-3.5 accent-amber-500 cursor-pointer"
           />
         </label>
       </div>
 
-      {/* 顶部可视化链路卡 */}
-      <div className="surface-card rounded-2xl p-4 border-amber-500/30">
-        <div className="grid md:grid-cols-[1fr_auto_1.2fr_auto_1.3fr_auto_1.2fr] items-center gap-2.5 text-xs">
-          <div className="rounded-xl p-3 surface-muted">
-            <div className="text-[10px] text-slate-400">1. 本地应用</div>
-            <div className="font-semibold mt-0.5">TUN / 专口</div>
-            <div className="text-[11px] text-slate-500 tabular">
+      {/* 顶部极简 4 段链路概览卡（零彩框，靠面色+圆点区分） */}
+      <div className="tonal-card p-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="tonal-block p-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+              本地入口
+            </div>
+            <div className="font-semibold text-[var(--text-primary)]">TUN / 专口</div>
+            <div className="text-[11px] text-[var(--text-secondary)] tabular">
               {hp.local_port ? `独立专口 :${hp.local_port}` : '按规则自动接管'}
             </div>
           </div>
 
-          <ArrowRight className="hidden md:block h-4 w-4 text-amber-500 mx-auto" />
-
-          <div className="rounded-xl p-3 bg-violet-500/10 border border-violet-500/30">
-            <div className="text-[10px] text-violet-600 dark:text-violet-300">2. 前置跳板 (dialer-proxy)</div>
-            <div className="font-semibold mt-0.5 truncate">{hp.dialer_proxy || '🪜 住宅前置跳板'}</div>
-            <div className="text-[11px] text-slate-500 truncate">
+          <div className="tonal-block p-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-violet-500" />
+              前置跳板
+            </div>
+            <div className="font-semibold text-[var(--text-primary)] truncate">
+              {hp.dialer_proxy || '🪜 住宅前置跳板'}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] truncate">
               当前: {dialerCurrentNode || '未就绪'}
             </div>
           </div>
 
-          <ArrowRight className="hidden md:block h-4 w-4 text-amber-500 mx-auto" />
-
-          <div className="rounded-xl p-3 bg-amber-500/12 border border-amber-500/40">
-            <div className="text-[10px] text-amber-700 dark:text-amber-300">3. 静态住宅出口</div>
-            <div className="font-semibold mt-0.5 truncate">
+          <div className="tonal-block p-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              静态住宅出口
+            </div>
+            <div className="font-semibold font-mono text-[var(--text-primary)] truncate tabular">
               {hp.server ? `${hp.server}:${hp.port || '?'}` : '待填写住宅地址'}
             </div>
-            <div className="text-[11px] text-slate-500 uppercase">
-              {hp.protocol} · {hp.cred_id ? `cred:${hp.cred_id}` : hp.hasPassword || hp.password ? '凭据已配置' : '无密码'}
+            <div className="text-[11px] text-[var(--text-secondary)] uppercase">
+              {hp.protocol} · {hp.cred_id ? `cred:${hp.cred_id}` : hp.hasPassword || hp.password ? '凭据就绪' : '无密码'}
             </div>
           </div>
 
-          <ArrowRight className="hidden md:block h-4 w-4 text-amber-500 mx-auto" />
-
-          <div className="rounded-xl p-3 bg-emerald-500/10 border border-emerald-500/30">
-            <div className="text-[10px] text-emerald-700 dark:text-emerald-300">4. 风控分流覆盖</div>
-            <div className="font-semibold mt-0.5 tabular">{hp.groups.length} 分组 · {totalDomainsCount} 域</div>
-            <div className="text-[11px] text-slate-500">办公/飞书域零误伤</div>
+          <div className="tonal-block p-3.5 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              风控分流覆盖
+            </div>
+            <div className="font-semibold text-[var(--text-primary)] tabular">
+              {hp.groups.length} 分组 · {totalDomainsCount} 域
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">P5 办公域自动避让</div>
           </div>
         </div>
       </div>
 
-      {/* 主配置区 */}
+      {/* 主配置区：左 7 列出口配置 + 右 5 列紧凑风控芯片墙 */}
       <div className="grid lg:grid-cols-12 gap-4">
-        {/* 左侧：出口参数 + 跳板 + 高级护栏 */}
-        <div className="lg:col-span-7 surface-card rounded-2xl p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold">静态住宅出口与跳板设置</h2>
-            <span className="text-[11px] text-slate-400">零 YAML 手写 · 密码脱敏留存</span>
-          </div>
+        {/* 左侧：出口参数 + 跳板 + 紧凑护栏行 */}
+        <div className="lg:col-span-7 tonal-card p-5 space-y-4">
+          <h2 className="text-sm font-semibold text-[var(--text-primary)]">静态住宅出口与跳板</h2>
 
-          {/* 智能粘贴解析条 */}
-          <div className="rounded-xl border border-amber-500/35 bg-amber-500/8 p-3 space-y-2">
-            <div className="text-xs font-medium text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-              <ClipboardPaste className="h-3.5 w-3.5" />
-              智能粘贴一键解析（支持 socks5://user:pass@host:port 或 host:port:user:pass）
-            </div>
-            <div className="flex gap-2">
-              <input
-                value={pasteInput}
-                onChange={(e) => setPasteInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSmartPaste();
-                }}
-                placeholder="粘贴供应商提供的住宅代理字符串..."
-                className="flex-1 rounded-lg border border-amber-400/40 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
-              />
-              <button
-                type="button"
-                onClick={handleSmartPaste}
-                className="rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 text-xs font-medium cursor-pointer"
-              >
-                自动填表
-              </button>
-            </div>
+          {/* 无框智能粘贴解析条 */}
+          <div className="tonal-block p-3 flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <ClipboardPaste className="h-4 w-4 text-amber-500 shrink-0" />
+            <input
+              value={pasteInput}
+              onChange={(e) => setPasteInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSmartPaste();
+              }}
+              placeholder="粘贴供应商提供的住宅代理字符串..."
+              className="flex-1 min-w-0 bg-transparent text-xs font-mono text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none px-1"
+            />
+            <button
+              type="button"
+              onClick={handleSmartPaste}
+              className="md-btn-primary shrink-0"
+            >
+              自动填表
+            </button>
           </div>
 
           {/* 协议分段器 + 凭据方式 */}
           <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">住宅代理协议</div>
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[var(--text-muted)]">住宅代理协议</div>
               <SegmentedControl
                 size="sm"
                 options={[
@@ -289,8 +300,8 @@ export function HomeportView({
               />
             </div>
 
-            <div>
-              <div className="text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5">凭据托管方式</div>
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-[var(--text-muted)]">凭据方式</div>
               <SegmentedControl
                 size="sm"
                 options={[
@@ -308,17 +319,17 @@ export function HomeportView({
 
           {/* 服务器与端口 */}
           <div className="grid sm:grid-cols-3 gap-3">
-            <label className="sm:col-span-2 space-y-1 text-xs">
-              <span className="font-medium text-slate-600 dark:text-slate-300">服务器地址（IP 或域名）</span>
+            <label className="sm:col-span-2 space-y-1.5 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">服务器地址</span>
               <input
                 value={hp.server}
                 onChange={(e) => patchHp({ server: e.target.value.trim() })}
-                placeholder="如 198.51.100.20 或 us-isp.provider.com"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                placeholder="198.51.100.20 或 us-isp.provider.com"
+                className="md-input w-full font-mono"
               />
             </label>
-            <label className="space-y-1 text-xs">
-              <span className="font-medium text-slate-600 dark:text-slate-300">端口</span>
+            <label className="space-y-1.5 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">端口</span>
               <input
                 type="number"
                 min={1}
@@ -326,19 +337,19 @@ export function HomeportView({
                 value={hp.port || ''}
                 onChange={(e) => patchHp({ port: Number(e.target.value) || 0 })}
                 placeholder="1080"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono tabular"
+                className="md-input w-full font-mono tabular"
               />
             </label>
           </div>
 
           {/* 认证字段 */}
           {authSource === 'cred' ? (
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-600 dark:text-slate-300">选择 device-ctx 凭据 ID（脱敏读取）</span>
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">device-ctx 凭据 ID</span>
               <select
                 value={hp.cred_id}
                 onChange={(e) => patchHp({ cred_id: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs"
+                className="md-input w-full"
               >
                 <option value="">-- 请选择住宅代理凭据 --</option>
                 {credentials.map((c) => (
@@ -350,38 +361,38 @@ export function HomeportView({
             </label>
           ) : (
             <div className="grid sm:grid-cols-2 gap-3">
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-slate-600 dark:text-slate-300">用户名</span>
+              <label className="space-y-1.5 text-xs">
+                <span className="font-medium text-[var(--text-muted)]">用户名</span>
                 <input
                   value={hp.username}
                   onChange={(e) => patchHp({ username: e.target.value })}
                   placeholder="住宅代理用户名"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                  className="md-input w-full font-mono"
                 />
               </label>
-              <label className="space-y-1 text-xs">
-                <span className="font-medium text-slate-600 dark:text-slate-300">
-                  密码 {hp.hasPassword ? '（留空保留已存密码）' : ''}
+              <label className="space-y-1.5 text-xs">
+                <span className="font-medium text-[var(--text-muted)]">
+                  密码{hp.hasPassword ? '（留空不变）' : ''}
                 </span>
                 <input
                   type="password"
                   value={hp.password || ''}
                   onChange={(e) => patchHp({ password: e.target.value })}
-                  placeholder={hp.hasPassword ? hp.passwordMasked || '已安全保存，留空不修改' : '输入密码'}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
+                  placeholder={hp.hasPassword ? hp.passwordMasked || '已安全保存' : '输入密码'}
+                  className="md-input w-full font-mono"
                 />
               </label>
             </div>
           )}
 
           {/* 前置跳板下拉 */}
-          <div className="space-y-1.5">
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-600 dark:text-slate-300">前置跳板策略组 / 节点（dialer-proxy）</span>
+          <div className="space-y-2">
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-[var(--text-muted)]">前置跳板（dialer-proxy）</span>
               <select
                 value={hp.dialer_proxy}
                 onChange={(e) => patchHp({ dialer_proxy: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                className="md-input w-full py-2"
               >
                 {dialerCandidates.map((c) => (
                   <option key={c} value={c}>
@@ -391,158 +402,180 @@ export function HomeportView({
               </select>
             </label>
             {dialerProtoWarn && (
-              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+              <div className="rounded-xl bg-amber-500/12 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                当前跳板节点协议为 {dialerActualType}，作为 dialer-proxy 跳板时可能握手不稳定，建议选用 Shadowsocks / VMess / Trojan 节点。
+                当前跳板协议为 {dialerActualType}，建议改用 Shadowsocks / VMess / Trojan。
               </div>
             )}
             {dialerNameCollision && (
-              <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300">
+              <div className="rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300">
                 {dialerNameCollision}
               </div>
             )}
           </div>
 
-          {/* 护栏与专口开关 */}
-          <div className="grid sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-xs">
-            <label className="flex items-start gap-2 rounded-xl p-2.5 surface-muted cursor-pointer">
+          {/* 单行紧凑护栏开关 */}
+          <div className="pt-3 border-t md-divider flex flex-wrap gap-2 text-xs">
+            <label
+              title="锁定住宅出口供 Claude CLI / 独立浏览器使用"
+              className="tonal-block px-3 py-2 inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]"
+            >
               <input
                 type="checkbox"
                 checked={hp.local_port !== null}
                 onChange={(e) => patchHp({ local_port: e.target.checked ? 10830 : null })}
-                className="mt-0.5 accent-amber-500"
+                className="accent-amber-500 cursor-pointer"
               />
-              <div>
-                <div className="font-medium">开启 :10830 专口</div>
-                <div className="text-[10px] text-slate-500">锁定住宅出口供 Claude CLI / 独立浏览器</div>
-              </div>
+              <span className="font-medium">开启 :10830 专口</span>
             </label>
 
-            <label className="flex items-start gap-2 rounded-xl p-2.5 surface-muted cursor-pointer">
+            <label
+              title="防 DNS 地域与住宅 IP 错位触发风控"
+              className="tonal-block px-3 py-2 inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]"
+            >
               <input
                 type="checkbox"
                 checked={hp.force_doh}
                 onChange={(e) => patchHp({ force_doh: e.target.checked })}
-                className="mt-0.5 accent-amber-500"
+                className="accent-amber-500 cursor-pointer"
               />
-              <div>
-                <div className="font-medium">敏感域强制 DoH</div>
-                <div className="text-[10px] text-slate-500">防 DNS 地域与住宅 IP 错位触发风控</div>
-              </div>
+              <span className="font-medium">敏感域强制 DoH</span>
             </label>
 
-            <label className="flex items-start gap-2 rounded-xl p-2.5 surface-muted cursor-pointer">
+            <label
+              title="阻断 IPv6 旁路确保 100% 走住宅 IPv4"
+              className="tonal-block px-3 py-2 inline-flex items-center gap-2 cursor-pointer text-[var(--text-primary)]"
+            >
               <input
                 type="checkbox"
                 checked={hp.block_anthropic_ipv6}
                 onChange={(e) => patchHp({ block_anthropic_ipv6: e.target.checked })}
-                className="mt-0.5 accent-amber-500"
+                className="accent-amber-500 cursor-pointer"
               />
-              <div>
-                <div className="font-medium">防 Anthropic IPv6</div>
-                <div className="text-[10px] text-slate-500">阻断 IPv6 旁路确保 100% 走住宅 IPv4</div>
-              </div>
+              <span className="font-medium">防 Anthropic IPv6</span>
             </label>
           </div>
         </div>
 
-        {/* 右侧：预设风控服务多选芯片 + 自定义域名 */}
-        <div className="lg:col-span-5 surface-card rounded-2xl p-4 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold">预设风控服务场景（多选芯片）</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              点击芯片启用/关闭，点击「查看域名」预览内含规则。规则自动排在 P5 办公域之后。
-            </p>
+        {/* 右侧：9 分组紧凑药丸芯片墙 + 可折叠自定义域名 */}
+        <div className="lg:col-span-5 tonal-card p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">风控分流场景</h2>
+            <span className="text-xs text-[var(--text-muted)] tabular">
+              已选 {hp.groups.length} / {HOMEPORT_GROUPS.length}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-2">
+          <div className="flex flex-wrap gap-2">
             {HOMEPORT_GROUPS.map((g) => {
               const active = hp.groups.includes(g.id);
-              const expanded = expandedGroup === g.id;
+              const isExpanded = expandedGroup === g.id;
               return (
                 <div
                   key={g.id}
-                  className={`rounded-xl border p-2.5 transition-all ${
+                  title={g.desc}
+                  className={`inline-flex items-center rounded-full transition-colors ${
                     active
-                      ? 'border-amber-500/50 bg-amber-500/10'
-                      : 'surface-muted opacity-80'
+                      ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)]'
+                      : 'bg-[var(--surface-2)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        patchHp({
-                          groups: active ? hp.groups.filter((x) => x !== g.id) : [...hp.groups, g.id],
-                        })
-                      }
-                      className="flex items-center gap-2 text-left flex-1 cursor-pointer"
-                    >
-                      <span
-                        className={`h-4 w-4 rounded flex items-center justify-center border text-[10px] ${
-                          active
-                            ? 'bg-amber-500 border-amber-500 text-white'
-                            : 'border-slate-400'
-                        }`}
-                      >
-                        {active ? '✓' : ''}
-                      </span>
-                      <div>
-                        <div className="text-xs font-semibold">{g.label}</div>
-                        <div className="text-[10px] text-slate-500">{g.desc}</div>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedGroup(expanded ? null : g.id)}
-                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
-                    >
-                      {expanded ? '收起' : `${g.domains.length} 域`}
-                    </button>
-                  </div>
-                  {expanded && (
-                    <div className="mt-2 pt-2 border-t border-amber-500/20 flex flex-wrap gap-1">
-                      {g.domains.map((d) => (
-                        <span key={d} className="rounded bg-white/70 dark:bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-mono">
-                          {d}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchHp({
+                        groups: active ? hp.groups.filter((x) => x !== g.id) : [...hp.groups, g.id],
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-medium cursor-pointer"
+                  >
+                    {active && <Check className="h-3 w-3 shrink-0" />}
+                    <span>{g.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGroup(isExpanded ? null : g.id)}
+                    title={`查看 ${g.label} 包含的 ${g.domains.length} 个域名`}
+                    className={`pr-2.5 pl-1 py-1.5 text-[11px] tabular cursor-pointer opacity-75 hover:opacity-100 ${
+                      isExpanded ? 'underline font-semibold' : ''
+                    }`}
+                  >
+                    {g.domains.length}
+                  </button>
                 </div>
               );
             })}
           </div>
 
-          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5">
-            <div className="text-xs font-medium text-slate-600 dark:text-slate-300">额外自定义走住宅的域名</div>
-            <TagInput
-              values={hp.custom_domains}
-              onChange={(next) => patchHp({ custom_domains: next })}
-              placeholder="输入域名或粘贴 URL 后回车，如 x.com"
-              normalize={(v) => extractHost(v).replace(/^\+?\.?/, '')}
-              validate={(v) => (isValidDomain(v) ? null : `无效域名格式: ${v}`)}
-              suggestions={['x.com', 'twitter.com', 'copilot.github.com', 'wise.com']}
-              emptyText="暂无额外自定义域名"
-            />
+          {/* 选中芯片的域名明细展开面板 */}
+          {expandedGroupObj && (
+            <div className="tonal-block p-3 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {expandedGroupObj.label}（{expandedGroupObj.domains.length} 域）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setExpandedGroup(null)}
+                  className="md-btn-ghost py-0.5 text-[11px]"
+                >
+                  收起
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {expandedGroupObj.domains.map((d) => (
+                  <span
+                    key={d}
+                    className="rounded-full bg-[var(--surface-1)] px-2.5 py-0.5 text-[11px] font-mono text-[var(--text-secondary)]"
+                  >
+                    {d}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 低频自定义域名折叠面板 */}
+          <div className="md-disclosure">
+            <button
+              type="button"
+              onClick={() => setCustomDomainsOpen((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                {customDomainsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                额外自定义走住宅域名
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)] tabular">
+                {hp.custom_domains.length} 项
+              </span>
+            </button>
+            {customDomainsOpen && (
+              <div className="px-3.5 pb-3.5 pt-1">
+                <TagInput
+                  values={hp.custom_domains}
+                  onChange={(next) => patchHp({ custom_domains: next })}
+                  placeholder="输入域名或粘贴 URL 后回车，如 x.com"
+                  normalize={(v) => extractHost(v).replace(/^\+?\.?/, '')}
+                  validate={(v) => (isValidDomain(v) ? null : `无效域名格式: ${v}`)}
+                  suggestions={['x.com', 'twitter.com', 'copilot.github.com', 'wise.com']}
+                  emptyText="暂无额外自定义域名"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* 一键分流一致性核验 + 纯本地多端导出 */}
+      {/* 底部 2 列：一键分流一致性核验 + 纯本地多端导出 */}
       <div className="grid lg:grid-cols-2 gap-4">
         {/* 核验面板 */}
-        <div className="surface-card rounded-2xl p-4 space-y-3">
+        <div className="tonal-card p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold flex items-center gap-1.5">
-                <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                一键分流一致性核验
-              </h2>
-              <p className="text-[11px] text-slate-500">
-                核实跳板握手、住宅 IP ≠ 机场 IP、办公域防串流与 DNS 防泄漏
-              </p>
-            </div>
+            <h2 className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+              一键分流一致性核验
+            </h2>
             <button
               type="button"
               disabled={verifying}
@@ -562,7 +595,7 @@ export function HomeportView({
                   setVerifying(false);
                 }
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+              className="md-btn-primary shrink-0"
             >
               {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
               一键核验
@@ -570,29 +603,27 @@ export function HomeportView({
           </div>
 
           {!verifyReport ? (
-            <div className="rounded-xl p-6 text-center text-xs text-slate-400 surface-muted">
-              应用配置后点击「一键核验」，将通过 <code>POST /api/homeport/verify</code> 并发检测 4 项一致性指标。
+            <div className="tonal-block p-5 text-center text-xs text-[var(--text-muted)]">
+              应用配置后点击「一键核验」，并发检测跳板握手、住宅 IP 与四路隔离。
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className={`font-semibold ${verifyReport.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
                   {verifyReport.ok ? '✓ 全部核验通过' : '✗ 存在待修复项'}
                 </span>
-                <span className="text-[11px] text-slate-500 tabular">
+                <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular">
                   {verifyReport.durationMs != null ? `耗时 ${verifyReport.durationMs}ms` : ''}
                   {verifyReport.residentialIp ? ` · 住宅 IP: ${verifyReport.residentialIp}` : ''}
                   {verifyReport.airportIp ? ` · 机场 IP: ${verifyReport.airportIp}` : ''}
                 </span>
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {(verifyReport.checks || []).map((c) => (
                   <div
                     key={c.id}
-                    className={`rounded-xl border p-2.5 text-xs flex items-start justify-between gap-2 ${
-                      c.ok
-                        ? 'border-emerald-500/30 bg-emerald-500/8'
-                        : 'border-rose-500/35 bg-rose-500/8'
+                    className={`rounded-2xl p-3 text-xs flex items-start justify-between gap-2 ${
+                      c.ok ? 'bg-emerald-500/10' : 'bg-rose-500/10'
                     }`}
                   >
                     <div className="flex items-start gap-2 min-w-0">
@@ -602,11 +633,13 @@ export function HomeportView({
                         <XCircle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0">
-                        <div className="font-medium">{c.name}</div>
-                        {c.detail && <div className="text-[11px] text-slate-500 break-all">{c.detail}</div>}
+                        <div className="font-medium text-[var(--text-primary)]">{c.name}</div>
+                        {c.detail && <div className="text-[11px] text-[var(--text-secondary)] break-all">{c.detail}</div>}
                       </div>
                     </div>
-                    {c.ms != null && <span className="text-[10px] font-mono text-slate-400 tabular">{c.ms}ms</span>}
+                    {c.ms != null && (
+                      <span className="text-[11px] font-mono text-[var(--text-muted)] tabular shrink-0">{c.ms}ms</span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -615,20 +648,13 @@ export function HomeportView({
         </div>
 
         {/* 纯本地多端 / 手机端导出 */}
-        <div className="surface-card rounded-2xl p-4 space-y-3">
+        <div className="tonal-card p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold">纯本地多端 / 手机端导出</h2>
-              <p className="text-[11px] text-slate-500">100% 浏览器本地生成，零上传，默认密码脱敏</p>
-            </div>
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">多端配置导出</h2>
             <button
               type="button"
               onClick={() => setIncludeSecret((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] cursor-pointer ${
-                includeSecret
-                  ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                  : 'border-slate-300 dark:border-slate-700 text-slate-500'
-              }`}
+              className={includeSecret ? 'tonal-pill-active' : 'tonal-pill'}
             >
               {includeSecret ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
               {includeSecret ? '已含真实凭据' : '脱敏预览中'}
@@ -646,9 +672,7 @@ export function HomeportView({
             }}
           />
 
-          <div className="text-[11px] text-slate-500 dark:text-slate-400">{exported.note}</div>
-
-          <pre className="rounded-xl surface-muted p-3 text-[11px] font-mono overflow-auto max-h-48 whitespace-pre-wrap break-all">
+          <pre className="tonal-block p-3 text-[11px] font-mono text-[var(--text-secondary)] overflow-auto max-h-36 whitespace-pre-wrap break-all">
             {exported.content}
           </pre>
 
@@ -659,7 +683,7 @@ export function HomeportView({
                 await navigator.clipboard.writeText(exported.content);
                 onToast('ok', `已复制 ${exported.filename}`, includeSecret ? '含凭据内容，请注意剪贴板安全' : '已复制脱敏版本');
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-3 py-1.5 text-xs font-medium cursor-pointer"
+              className="md-btn-primary"
             >
               <Copy className="h-3.5 w-3.5" />
               复制配置
@@ -674,7 +698,7 @@ export function HomeportView({
                 a.click();
                 URL.revokeObjectURL(a.href);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="md-btn-tonal"
             >
               <Download className="h-3.5 w-3.5" />
               下载文件
@@ -682,7 +706,7 @@ export function HomeportView({
             <button
               type="button"
               onClick={() => void handleShowQr()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="md-btn-tonal"
             >
               <QrCode className="h-3.5 w-3.5" />
               防肩窥二维码 (30s)
@@ -690,12 +714,12 @@ export function HomeportView({
           </div>
 
           {qrDataUrl && (
-            <div className="rounded-xl border border-amber-500/40 bg-white dark:bg-slate-900 p-3 flex items-center gap-4">
-              <img src={qrDataUrl} alt="Homeport 导入二维码" className="w-28 h-28 rounded-lg border" />
+            <div className="tonal-block p-3.5 flex items-center gap-4">
+              <img src={qrDataUrl} alt="Homeport 导入二维码" className="w-28 h-28 rounded-xl bg-white p-1" />
               <div className="space-y-1 text-xs">
-                <div className="font-semibold">手机端扫码导入</div>
-                <div className="text-[11px] text-slate-500">
-                  {exported.qrPayload ? '包含 Shadowrocket 静态住宅节点链接' : '包含当前导出配置片段'}
+                <div className="font-semibold text-[var(--text-primary)]">手机端扫码导入</div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  {exported.qrPayload ? 'Shadowrocket 静态住宅节点链接' : '当前导出配置片段'}
                 </div>
                 <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400 tabular">
                   {qrCountdown} 秒后自动销毁防肩窥

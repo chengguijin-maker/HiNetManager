@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Check,
   ExternalLink,
-  Gauge,
   Loader2,
   RefreshCw,
   Search,
@@ -69,9 +68,10 @@ export function ProxiesView({
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [switchingNode, setSwitchingNode] = useState<string | null>(null);
 
-  const activeGroupName = selectedGroup && groups.some((g) => g.name === selectedGroup)
-    ? selectedGroup
-    : groups[0]?.name || '🚀 海外代理';
+  const activeGroupName =
+    selectedGroup && groups.some((g) => g.name === selectedGroup)
+      ? selectedGroup
+      : groups[0]?.name || '🚀 海外代理';
 
   const activeGroup = groups.find((g) => g.name === activeGroupName)?.entry;
 
@@ -104,31 +104,31 @@ export function ProxiesView({
   }, [activeGroup, region, search, sortByDelay, delaysMap, proxiesMap]);
 
   const zashboardUrl = overview?.status?.webuiUrl || 'http://127.0.0.1:19090/ui/';
-  const isSelector = !activeGroup?.type || activeGroup.type.toLowerCase() === 'selector' || activeGroup.type.toLowerCase() === 'select';
+  const isSelector =
+    !activeGroup?.type ||
+    activeGroup.type.toLowerCase() === 'selector' ||
+    activeGroup.type.toLowerCase() === 'select';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      {/* 极简页头 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">代理与策略组</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            全策略组动态展示 · 切节点实时生效 · 测速兼容大组高并发超时预算
-          </p>
-        </div>
+        <h1 className="text-xl font-semibold tracking-tight">代理与策略组</h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => void onRefreshOverview()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="md-btn-tonal !p-2"
+            title="刷新状态"
+            aria-label="刷新状态"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-            刷新状态
           </button>
           <a
             href={zashboardUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-3 py-1.5 text-xs font-medium hover:opacity-90"
+            className="md-btn-tonal"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             打开 Zashboard 深度面板
@@ -136,207 +136,179 @@ export function ProxiesView({
         </div>
       </div>
 
-      {/* Concord + Zashboard 501 兼容指引条（对齐 #9 修正项 #4） */}
+      {/* Concord 501 极简柔和单行提示 */}
       {engine === 'concord' && (
-        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <div>
-            <span className="font-semibold">Concord 内核与 Zashboard 联动提示：</span>
-            Zashboard 的「重启内核 / 升级核心」在 Concord 引擎下会返回 HTTP 501，且可能因版本标识误报可更新。重启、切换引擎与热重载请统一使用本控制台。
-          </div>
+        <div className="rounded-2xl bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>
+            <strong className="font-semibold">Concord 内核与 Zashboard 联动提示：</strong>
+            核心重启、引擎切换与升级请统一在本控制台操作（Zashboard 对应按钮在 Concord 返回 501）。
+          </span>
         </div>
       )}
 
-      {/* 策略组切换标签 */}
-      <div className="flex flex-wrap gap-2">
-        {groups.length === 0 ? (
-          <div className="surface-card rounded-2xl p-6 w-full text-center text-xs text-slate-500">
-            内核尚未返回策略组数据，请检查核心是否正在运行或点击右上角刷新。
-          </div>
-        ) : (
-          groups.map(({ name, entry }) => {
-            const active = name === activeGroupName;
-            return (
-              <button
-                key={name}
-                type="button"
-                onClick={() => setSelectedGroup(name)}
-                className={`rounded-xl border px-3.5 py-2 text-left transition-all cursor-pointer ${
-                  active
-                    ? 'border-blue-500 bg-blue-500/12 shadow-xs'
-                    : 'surface-card hover:border-slate-400 dark:hover:border-slate-600'
-                }`}
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  <span>{name}</span>
-                  <span className="rounded-full bg-slate-200/80 dark:bg-slate-700 px-1.5 py-0.5 text-[10px] font-normal">
-                    {entry.all?.length || 0}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-[180px]">
-                  当前: {entry.now || '-'}
-                </div>
-              </button>
-            );
-          })
-        )}
-      </div>
-
-      {/* 节点筛选与测速工具栏 */}
-      {activeGroup && (
-        <div className="surface-card rounded-2xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-              <div className="relative flex-1 max-w-xs">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="搜索节点名称..."
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-8 pr-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => setSortByDelay((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer ${
-                  sortByDelay
-                    ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400 font-medium'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                按延迟排序
-              </button>
-            </div>
-
-            <button
-              type="button"
-              disabled={testingGroup}
-              onClick={async () => {
-                setTestingGroup(true);
-                try {
-                  await onTestGroupDelay(activeGroupName);
-                } finally {
-                  setTestingGroup(false);
-                }
-              }}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 text-xs font-medium disabled:opacity-50 cursor-pointer"
-            >
-              {testingGroup ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
-              测速当前分组
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {REGION_CHIPS.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setRegion(c.id)}
-                className={`rounded-full px-2.5 py-0.5 text-[11px] border transition-colors cursor-pointer ${
-                  region === c.id
-                    ? 'border-blue-500 bg-blue-500/15 text-blue-700 dark:text-blue-300 font-medium'
-                    : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:border-slate-400'
-                }`}
-              >
-                {c.label}
-              </button>
-            ))}
-            {!isSelector && (
-              <span className="ml-auto text-[11px] text-slate-400">
-                自动策略组（{activeGroup.type}），当前由内核自动优选：{activeGroup.now || '-'}
-              </span>
-            )}
-          </div>
-
-          {/* 节点网格 */}
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 pt-1">
-            {nodes.map((nodeName) => {
-              const info = proxiesMap[nodeName];
-              const active = activeGroup.now === nodeName;
-              const delay = getDelay(nodeName);
-              const dialer = info?.['dialer-proxy'] || info?.dialerProxy;
-              const delayColor =
-                delay == null
-                  ? 'text-slate-400'
-                  : delay === 0
-                    ? 'text-rose-500'
-                    : delay < 200
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : delay < 600
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-rose-500';
-
+      {/* FlClash 风格单行横向策略组药丸 Tabs */}
+      {groups.length === 0 ? (
+        <div className="tonal-card p-10 text-center text-xs text-[var(--text-muted)]">
+          暂无策略组数据，请确认核心已运行后刷新。
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {groups.map(({ name, entry }) => {
+              const active = name === activeGroupName;
               return (
-                <div
-                  key={nodeName}
-                  onClick={async () => {
-                    if (!isSelector || switchingNode) return;
-                    setSwitchingNode(nodeName);
-                    try {
-                      await onSwitchProxy(activeGroupName, nodeName);
-                    } finally {
-                      setSwitchingNode(null);
-                    }
-                  }}
-                  className={`rounded-xl border p-3 transition-all flex flex-col justify-between gap-2 ${
-                    isSelector ? 'cursor-pointer' : ''
-                  } ${
-                    active
-                      ? 'border-emerald-500 bg-emerald-500/10 shadow-xs'
-                      : 'surface-muted hover:border-blue-500/60'
-                  }`}
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setSelectedGroup(name)}
+                  className={`shrink-0 ${active ? 'tonal-pill-active !py-2 !px-4' : 'tonal-pill !py-2 !px-4'}`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium truncate flex items-center gap-1" title={nodeName}>
-                        {active && <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />}
-                        <span className="truncate">{nodeName}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1 mt-1">
-                        {info?.type && (
-                          <span className="rounded bg-slate-200/70 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
-                            {info.type}
-                          </span>
-                        )}
-                        {dialer && (
-                          <span className="rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[10px]">
-                            链式: {dialer}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      title="单节点测速"
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        setTestingNode(nodeName);
-                        try {
-                          await onTestSingleDelay(nodeName);
-                        } finally {
-                          setTestingNode(null);
-                        }
-                      }}
-                      className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-mono tabular hover:bg-slate-200/60 dark:hover:bg-slate-700/60 cursor-pointer ${delayColor}`}
-                    >
-                      {testingNode === nodeName ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <>
-                          <Gauge className="h-3 w-3 opacity-60" />
-                          <span>{delay == null ? '-' : delay === 0 ? '超时' : `${delay}ms`}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
+                  <span>{name}</span>
+                  <span className="text-[10px] opacity-70 tabular">{entry.all?.length || 0}</span>
+                </button>
               );
             })}
           </div>
-        </div>
+
+          {activeGroup && (
+            <div className="tonal-card p-5 space-y-4">
+              {/* 工具栏：搜索 + 排序 + 当前节点副标 + 测速 */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+                  <div className="relative flex-1 max-w-xs">
+                    <Search className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="搜索节点..."
+                      className="w-full md-input !pl-8"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSortByDelay((v) => !v)}
+                    className={sortByDelay ? 'tonal-pill-active !py-1.5' : 'tonal-pill !py-1.5'}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    按延迟排序
+                  </button>
+                  <span className="text-xs text-[var(--text-muted)] truncate max-w-[200px]">
+                    {`当前: ${activeGroup.now || '-'}`}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={testingGroup}
+                  onClick={async () => {
+                    setTestingGroup(true);
+                    try {
+                      await onTestGroupDelay(activeGroupName);
+                    } finally {
+                      setTestingGroup(false);
+                    }
+                  }}
+                  className="md-btn-primary"
+                >
+                  {testingGroup ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
+                  测速当前分组
+                </button>
+              </div>
+
+              {/* 地区药丸筛选 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {REGION_CHIPS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setRegion(c.id)}
+                    className={region === c.id ? 'tonal-pill-active !py-1 !text-[11px]' : 'tonal-pill !py-1 !text-[11px]'}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+                {!isSelector && (
+                  <span className="ml-auto text-[11px] text-[var(--text-muted)]">
+                    自动优选（{activeGroup.type}）
+                  </span>
+                )}
+              </div>
+
+              {/* 规整紧凑 3–4 列无重框节点卡片网格 */}
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                {nodes.map((nodeName) => {
+                  const info = proxiesMap[nodeName];
+                  const active = activeGroup.now === nodeName;
+                  const delay = getDelay(nodeName);
+                  const dialer = info?.['dialer-proxy'] || info?.dialerProxy;
+                  const delayColor =
+                    delay == null
+                      ? 'text-[var(--text-muted)]'
+                      : delay === 0 || delay >= 600
+                        ? 'text-rose-500'
+                        : delay < 200
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400';
+
+                  return (
+                    <div
+                      key={nodeName}
+                      onClick={async () => {
+                        if (!isSelector || switchingNode) return;
+                        setSwitchingNode(nodeName);
+                        try {
+                          await onSwitchProxy(activeGroupName, nodeName);
+                        } finally {
+                          setSwitchingNode(null);
+                        }
+                      }}
+                      className={`rounded-2xl p-3.5 transition-all flex items-center justify-between gap-2 ${
+                        isSelector ? 'cursor-pointer' : ''
+                      } ${
+                        active
+                          ? 'bg-[var(--primary-container)] text-[var(--on-primary-container)] ring-1 ring-[var(--primary)]/35'
+                          : 'tonal-block hover:bg-[var(--surface-hover)]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-medium truncate flex items-center gap-1.5" title={nodeName}>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          <span className="truncate">{nodeName}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] opacity-75">
+                          {info?.type && <span>{info.type}</span>}
+                          {dialer && <span className="text-amber-700 dark:text-amber-300">· 链式 {dialer}</span>}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        title="单节点测速"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          setTestingNode(nodeName);
+                          try {
+                            await onTestSingleDelay(nodeName);
+                          } finally {
+                            setTestingNode(null);
+                          }
+                        }}
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-mono tabular hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer ${delayColor}`}
+                      >
+                        {testingNode === nodeName ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <span>{delay == null ? '-' : delay === 0 ? '超时' : `${delay}ms`}</span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

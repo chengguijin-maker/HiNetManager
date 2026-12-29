@@ -134,13 +134,11 @@ export function ProfilesView({
 
   return (
     <div className="space-y-5">
+      {/* 顶行 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight">订阅源与单链接管理</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            device-ctx 凭据下拉脱敏注入 · Rust regex 兼容校验 · 单链接原生 ConvertsV2Ray / Concord 解析
-          </p>
-        </div>
+        <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+          订阅源与单链接管理
+        </h1>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -153,7 +151,7 @@ export function ProfilesView({
                 setRefreshingId(null);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="md-btn-tonal"
           >
             {refreshingId === '__all__' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
             刷新全部订阅
@@ -161,7 +159,7 @@ export function ProfilesView({
           <button
             type="button"
             onClick={() => setShowAdd((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+            className="md-btn-primary"
           >
             <Plus className="h-3.5 w-3.5" />
             添加订阅源
@@ -171,13 +169,13 @@ export function ProfilesView({
 
       {/* 添加订阅面板 */}
       {showAdd && (
-        <div className="surface-card rounded-2xl p-4 space-y-3 border-blue-500/40">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold">新增订阅源</h2>
+        <div className="tonal-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">新增订阅源</h2>
             <SegmentedControl
               size="sm"
               options={[
-                { value: 'cred', label: 'device-ctx 凭据（推荐）' },
+                { value: 'cred', label: 'device-ctx 凭据' },
                 { value: 'url', label: '订阅 URL' },
               ]}
               value={form.sourceType}
@@ -190,20 +188,20 @@ export function ProfilesView({
               value={form.id}
               onChange={(e) => setForm((s) => ({ ...s, id: e.target.value }))}
               placeholder="订阅 ID（如 sub-backup）"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+              className="md-input"
             />
             <input
               value={form.name}
               onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))}
               placeholder="显示名称"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+              className="md-input"
             />
             {form.sourceType === 'cred' ? (
               credentials.length > 0 ? (
                 <select
                   value={form.cred_id}
                   onChange={(e) => setForm((s) => ({ ...s, cred_id: e.target.value }))}
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+                  className="md-input"
                 >
                   <option value="">-- 选择凭据 ID --</option>
                   {credentials.map((c) => (
@@ -217,7 +215,7 @@ export function ProfilesView({
                   value={form.cred_id}
                   onChange={(e) => setForm((s) => ({ ...s, cred_id: e.target.value }))}
                   placeholder="凭据 ID（如 sublink-52oranges）"
-                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+                  className="md-input"
                 />
               )
             ) : (
@@ -225,13 +223,13 @@ export function ProfilesView({
                 value={form.url}
                 onChange={(e) => setForm((s) => ({ ...s, url: e.target.value }))}
                 placeholder="https://..."
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono"
+                className="md-input font-mono"
               />
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs text-slate-500">自动更新周期:</span>
+            <span className="text-xs text-[var(--text-muted)]">更新周期</span>
             <SegmentedControl
               size="sm"
               options={INTERVAL_OPTIONS}
@@ -241,8 +239,8 @@ export function ProfilesView({
             <input
               value={form.prefix}
               onChange={(e) => setForm((s) => ({ ...s, prefix: e.target.value }))}
-              placeholder="节点前缀（可选，如 [主] ）"
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs"
+              placeholder="节点前缀（可选）"
+              className="md-input"
             />
           </div>
 
@@ -252,18 +250,16 @@ export function ProfilesView({
                 value={form.filter}
                 onChange={(e) => setForm((s) => ({ ...s, filter: e.target.value }))}
                 placeholder="包含正则（可选，Rust regex 兼容）"
-                className={`w-full rounded-lg border px-3 py-1.5 font-mono bg-white dark:bg-slate-900 ${
-                  filterErr ? 'border-rose-500' : 'border-slate-300 dark:border-slate-700'
-                }`}
+                className={`md-input w-full font-mono ${filterErr ? '!border-rose-500' : ''}`}
               />
               {filterErr && <div className="text-[11px] text-rose-500">{filterErr}</div>}
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {REGEX_PRESETS.include.map((p) => (
                   <button
                     key={p.label}
                     type="button"
                     onClick={() => setForm((s) => ({ ...s, filter: p.pattern }))}
-                    className="rounded-full border border-slate-300 dark:border-slate-700 px-2 py-0.5 text-[10px] hover:border-blue-500 cursor-pointer"
+                    className="tonal-pill py-0.5 text-[11px]"
                   >
                     + {p.label}
                   </button>
@@ -276,18 +272,16 @@ export function ProfilesView({
                 value={form.exclude_filter}
                 onChange={(e) => setForm((s) => ({ ...s, exclude_filter: e.target.value }))}
                 placeholder="排除正则（可选，如 剩余|到期|官网）"
-                className={`w-full rounded-lg border px-3 py-1.5 font-mono bg-white dark:bg-slate-900 ${
-                  excludeErr ? 'border-rose-500' : 'border-slate-300 dark:border-slate-700'
-                }`}
+                className={`md-input w-full font-mono ${excludeErr ? '!border-rose-500' : ''}`}
               />
               {excludeErr && <div className="text-[11px] text-rose-500">{excludeErr}</div>}
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {REGEX_PRESETS.exclude.map((p) => (
                   <button
                     key={p.label}
                     type="button"
                     onClick={() => setForm((s) => ({ ...s, exclude_filter: p.pattern }))}
-                    className="rounded-full border border-slate-300 dark:border-slate-700 px-2 py-0.5 text-[10px] hover:border-blue-500 cursor-pointer"
+                    className="tonal-pill py-0.5 text-[11px]"
                   >
                     + {p.label}
                   </button>
@@ -297,26 +291,18 @@ export function ProfilesView({
           </div>
 
           <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAdd(false)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs cursor-pointer"
-            >
+            <button type="button" onClick={() => setShowAdd(false)} className="md-btn-tonal">
               取消
             </button>
-            <button
-              type="button"
-              onClick={handleAddSub}
-              className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 text-xs font-medium cursor-pointer"
-            >
+            <button type="button" onClick={handleAddSub} className="md-btn-primary">
               加入草稿
             </button>
           </div>
         </div>
       )}
 
-      {/* 订阅卡片列表 */}
-      <div className="grid md:grid-cols-2 gap-3">
+      {/* 2 列极简订阅卡片 */}
+      <div className="grid md:grid-cols-2 gap-4">
         {config.subscriptions.map((sub, idx) => {
           const count = providersMap[sub.id]?.proxies?.length;
           const isEditing = editingId === sub.id;
@@ -324,26 +310,33 @@ export function ProfilesView({
           const subExcludeErr = validateRustRegex(sub.exclude_filter || '');
 
           return (
-            <div key={sub.id} className="surface-card rounded-2xl p-4 space-y-3">
+            <div key={sub.id} className="tonal-card p-5 space-y-3">
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold truncate">{sub.name || sub.id}</span>
-                    <span className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono">
-                      {sub.id}
+                    <span
+                      className={`h-2 w-2 rounded-full shrink-0 ${
+                        sub.enabled !== false ? 'bg-emerald-500' : 'bg-slate-400/60'
+                      }`}
+                    />
+                    <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                      {sub.name || sub.id}
                     </span>
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">{sub.id}</span>
                   </div>
-                  <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+                  <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <span className="inline-flex items-center gap-1">
-                      <ShieldCheck className="h-3 w-3 text-emerald-500" />
-                      {sub.cred_id ? `凭据: ${sub.cred_id}` : sub.urlMasked || 'URL [已脱敏]'}
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      {sub.cred_id ? sub.cred_id : sub.urlMasked || 'URL [已脱敏]'}
                     </span>
-                    <span className="tabular">· 周期 {Math.round((sub.interval || 3600) / 3600)}h</span>
-                    <span className="tabular">· 节点 {count ?? '-'}</span>
+                    <span className="tabular text-[var(--text-muted)]">
+                      · {Math.round((sub.interval || 3600) / 3600)}h
+                    </span>
+                    <span className="tabular text-[var(--text-muted)]">· {count ?? '-'} 节点</span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   <input
                     type="checkbox"
                     checked={sub.enabled !== false}
@@ -355,13 +348,13 @@ export function ProfilesView({
                         ),
                       }))
                     }
-                    className="accent-blue-600 cursor-pointer"
+                    className="accent-[var(--primary)] cursor-pointer mr-1"
                     title="启用/停用"
                   />
                   <button
                     type="button"
                     onClick={() => setEditingId(isEditing ? null : sub.id)}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="md-btn-ghost p-1.5"
                     title="编辑订阅"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -377,10 +370,14 @@ export function ProfilesView({
                         setRefreshingId(null);
                       }
                     }}
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    className="md-btn-ghost p-1.5"
                     title="立即拉取更新"
                   >
-                    {refreshingId === sub.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                    {refreshingId === sub.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
                   </button>
                   <button
                     type="button"
@@ -390,7 +387,7 @@ export function ProfilesView({
                         subscriptions: p.subscriptions.filter((_, i) => i !== idx),
                       }))
                     }
-                    className="rounded-lg p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    className="md-btn-ghost p-1.5 hover:text-rose-500"
                     title="删除订阅"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -398,23 +395,15 @@ export function ProfilesView({
                 </div>
               </div>
 
-              {(sub.prefix || sub.filter || sub.exclude_filter) && (
-                <div className="flex flex-wrap gap-1.5 text-[10px]">
-                  {sub.prefix && <span className="rounded-full surface-muted px-2 py-0.5">前缀: {sub.prefix}</span>}
-                  {sub.filter && <span className="rounded-full surface-muted px-2 py-0.5 font-mono">包含: {sub.filter}</span>}
-                  {sub.exclude_filter && <span className="rounded-full surface-muted px-2 py-0.5 font-mono">排除: {sub.exclude_filter}</span>}
-                </div>
-              )}
-
               {(subFilterErr || subExcludeErr) && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600 dark:text-rose-300 flex items-center gap-1.5">
+                <div className="rounded-xl bg-rose-500/12 px-3 py-2 text-[11px] text-rose-600 dark:text-rose-300 flex items-center gap-1.5">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   {subFilterErr || subExcludeErr}
                 </div>
               )}
 
               {isEditing && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                <div className="pt-3 border-t md-divider space-y-2.5 text-xs">
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       value={sub.name}
@@ -425,7 +414,7 @@ export function ProfilesView({
                         }))
                       }
                       placeholder="名称"
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      className="md-input"
                     />
                     <input
                       value={sub.prefix || ''}
@@ -436,7 +425,7 @@ export function ProfilesView({
                         }))
                       }
                       placeholder="节点前缀"
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                      className="md-input"
                     />
                   </div>
                   <SegmentedControl
@@ -460,7 +449,7 @@ export function ProfilesView({
                         }))
                       }
                       placeholder="包含正则"
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                      className="md-input font-mono"
                     />
                     <input
                       value={sub.exclude_filter || ''}
@@ -471,7 +460,7 @@ export function ProfilesView({
                         }))
                       }
                       placeholder="排除正则"
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+                      className="md-input font-mono"
                     />
                   </div>
                 </div>
@@ -481,21 +470,21 @@ export function ProfilesView({
         })}
       </div>
 
-      {/* 单链接导入与协议解析预览 */}
-      <div className="surface-card rounded-2xl p-4 space-y-3">
+      {/* 单节点分享链接卡 */}
+      <div className="tonal-card p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-semibold flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-blue-500" />
-            单节点分享链接导入（自动识别协议）
+          <div className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+            <Link2 className="h-4 w-4 text-[var(--primary)]" />
+            单节点分享链接
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {protoStats.length === 0 ? (
-              <span className="text-[11px] text-slate-400">当前 0 条单链接</span>
+              <span className="text-xs text-[var(--text-muted)]">0 条链接</span>
             ) : (
               protoStats.map(([proto, n]) => (
                 <span
                   key={proto}
-                  className="inline-flex items-center gap-1 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 px-2 py-0.5 text-[11px] font-mono tabular"
+                  className="tonal-pill-active py-0.5 text-[11px] font-mono tabular cursor-default"
                 >
                   <Sparkles className="h-3 w-3" />
                   {proto} × {n}
@@ -514,8 +503,8 @@ export function ProfilesView({
               .filter(Boolean);
             onPatchConfig((p) => ({ ...p, share_links: lines }));
           }}
-          placeholder={'每行粘贴一条节点分享链接，支持 vless:// / hy2:// / vmess:// / trojan:// / ss:// / socks5://'}
-          className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          placeholder="每行粘贴一条节点分享链接（vless:// / hy2:// / vmess:// / trojan:// / ss:// / socks5://）"
+          className="md-input w-full p-3 font-mono"
         />
       </div>
     </div>

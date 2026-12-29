@@ -3,9 +3,13 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   History,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RefreshCw,
@@ -107,6 +111,7 @@ export function DiagnosticsView({
   const [simProcess, setSimProcess] = useState('');
   const [simInPort, setSimInPort] = useState('');
   const [probeMode, setProbeMode] = useState('tun');
+  const [simAdvOpen, setSimAdvOpen] = useState(false);
   const [diagBusy, setDiagBusy] = useState(false);
   const [diagResult, setDiagResult] = useState<{ offline: SimulateResult; live?: LiveProbeResult } | null>(null);
 
@@ -121,9 +126,10 @@ export function DiagnosticsView({
   const [connData, setConnData] = useState<ConnectionsSummaryResponse | null>(null);
   const [connBusy, setConnBusy] = useState(false);
 
-  // 日志过滤
+  // 日志过滤与高度展开
   const [logLevel, setLogLevel] = useState('all');
   const [logKw, setLogKw] = useState('');
+  const [logsExpanded, setLogsExpanded] = useState(false);
 
   // 回滚二次确认
   const [confirmRollbackId, setConfirmRollbackId] = useState<string | null>(null);
@@ -172,32 +178,33 @@ export function DiagnosticsView({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-lg font-semibold tracking-tight">诊断、验收与快照回滚</h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          双引擎受控切换 · 单目标全链路探针 · 88 用例验收失败明细 · 活跃连接断连与 LKG 安全回滚
-        </p>
-      </div>
+      {/* 顶行极简标题 */}
+      <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-[var(--text-primary)]">
+        诊断、验收与快照回滚
+      </h1>
 
-      {/* 1. 双引擎受控切换卡（Mihomo ↔ Concord） */}
-      <div className="surface-card rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+      {/* 1. 单行紧凑内核引擎卡 */}
+      <div className="tonal-card p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="text-sm font-semibold flex items-center gap-2">
-            <Cpu className="h-4 w-4 text-indigo-500" />
-            内核引擎受控切换（当前运行: <span className="uppercase text-blue-600 dark:text-blue-400">{config.engine}</span>）
+          <div className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+            <Cpu className="h-4 w-4 text-[var(--primary)]" />
+            内核引擎
+            <span className="tonal-pill-active py-0.5 text-[11px] uppercase cursor-default">
+              {config.engine}
+            </span>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            切换引擎将执行：预检 <code>geoip.metadb</code> 与路径收敛 → 停核 → 适配配置 → 启核 → 探活（失败自动回退原引擎）。
+          <p className="text-xs text-[var(--text-muted)]">
+            受控切换自动预检与探活，异常自动回退原引擎。
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={targetEngine}
             onChange={(e) => setTargetEngine(e.target.value as EngineType)}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium"
+            className="md-input font-medium"
           >
-            <option value="mihomo">Mihomo v1.19（稳定回退底座）</option>
-            <option value="concord">Concord v0.1.1（FlClash Rust 新内核）</option>
+            <option value="mihomo">Mihomo v1.19（稳定回退）</option>
+            <option value="concord">Concord v0.1.1（Rust 内核）</option>
           </select>
           <button
             type="button"
@@ -210,9 +217,9 @@ export function DiagnosticsView({
                 setEngineBusy(false);
               }
             }}
-            className="rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            className="md-btn-tonal"
           >
-            切换预检 (Dry-Run)
+            切换预检
           </button>
           <button
             type="button"
@@ -225,7 +232,7 @@ export function DiagnosticsView({
                 setEngineBusy(false);
               }
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+            className="md-btn-primary"
           >
             {engineBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             确认切换引擎
@@ -233,60 +240,38 @@ export function DiagnosticsView({
         </div>
       </div>
 
-      {/* 2. 单目标全链路诊断 */}
-      <div className="surface-card rounded-2xl p-4 space-y-3">
-        <div className="text-sm font-semibold flex items-center gap-2">
-          <Activity className="h-4 w-4 text-blue-500" />
-          单目标全链路模拟 & 真机探针
-        </div>
+      {/* 2. 中部 2 列高频诊断卡：左单目标探针 + 右全场景验收 */}
+      <div className="grid lg:grid-cols-2 gap-4">
+        {/* 单目标探针 */}
+        <div className="tonal-card p-5 space-y-3.5">
+          <div className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+            <Activity className="h-4 w-4 text-[var(--primary)]" />
+            单目标探针
+          </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {SIM_PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              onClick={() => {
-                setSimTarget(p.target);
-                setSimInPort(p.inPort ? String(p.inPort) : '');
-              }}
-              className="rounded-full border border-slate-300 dark:border-slate-700 px-2.5 py-0.5 text-[11px] hover:border-blue-500 hover:text-blue-600 cursor-pointer"
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+          <div className="flex flex-wrap gap-1.5">
+            {SIM_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setSimTarget(p.target);
+                  setSimInPort(p.inPort ? String(p.inPort) : '');
+                }}
+                className="tonal-pill py-0.5 text-[11px]"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="grid sm:grid-cols-12 gap-2">
-          <input
-            value={simTarget}
-            onChange={(e) => setSimTarget(e.target.value)}
-            placeholder="URL / 域名 / IP"
-            className="sm:col-span-4 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-mono"
-          />
-          <input
-            value={simProcess}
-            onChange={(e) => setSimProcess(e.target.value)}
-            placeholder="进程名（可选）"
-            className="sm:col-span-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
-          />
-          <input
-            type="number"
-            value={simInPort}
-            onChange={(e) => setSimInPort(e.target.value)}
-            placeholder="入站端口"
-            className="sm:col-span-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono tabular"
-          />
-          <select
-            value={probeMode}
-            onChange={(e) => setProbeMode(e.target.value)}
-            className="sm:col-span-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
-          >
-            <option value="tun">TUN</option>
-            <option value="proxy_17890">:17890</option>
-            <option value="proxy_10820">:10820</option>
-            <option value="dns_only">仅 DNS</option>
-          </select>
-          <div className="sm:col-span-3 flex gap-1.5">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <input
+              value={simTarget}
+              onChange={(e) => setSimTarget(e.target.value)}
+              placeholder="URL / 域名 / IP"
+              className="md-input flex-1 min-w-0 font-mono"
+            />
             <button
               type="button"
               disabled={diagBusy}
@@ -305,7 +290,7 @@ export function DiagnosticsView({
                   setDiagBusy(false);
                 }
               }}
-              className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="md-btn-tonal shrink-0"
             >
               离线模拟
             </button>
@@ -328,72 +313,127 @@ export function DiagnosticsView({
                   setDiagBusy(false);
                 }
               }}
-              className="flex-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              className="md-btn-primary shrink-0"
             >
+              {diagBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               真机实测
             </button>
           </div>
-        </div>
 
-        {diagResult && (
-          <div className="grid sm:grid-cols-3 gap-2.5 pt-1 text-xs">
-            <div className="rounded-xl p-3 surface-muted">
-              <div className="text-[10px] text-slate-400">命中层级 / 规则</div>
-              <div className="font-semibold mt-0.5 break-all">
-                {diagResult.offline.layer} · {diagResult.offline.matchedRule}
-              </div>
-            </div>
-            <div className="rounded-xl p-3 surface-muted">
-              <div className="text-[10px] text-slate-400">出口 / 物理网卡</div>
-              <div className="font-semibold mt-0.5">
-                {diagResult.offline.outboundGroup} ({diagResult.offline.effectiveInterface})
-              </div>
-            </div>
-            <div className="rounded-xl p-3 surface-muted">
-              <div className="text-[10px] text-slate-400">DNS 上游</div>
-              <div className="font-mono mt-0.5 break-all">{diagResult.offline.dnsUpstream || '-'}</div>
-            </div>
-            {diagResult.live && (
-              <>
-                <div
-                  className={`rounded-xl p-3 border ${
-                    diagResult.live.poisonedWarning
-                      ? 'border-rose-500/40 bg-rose-500/10'
-                      : 'border-emerald-500/35 bg-emerald-500/10'
-                  }`}
+          {/* 低频探针选项折叠 */}
+          <div className="md-disclosure">
+            <button
+              type="button"
+              onClick={() => setSimAdvOpen((v) => !v)}
+              className="w-full px-3.5 py-2 flex items-center justify-between text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                {simAdvOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                探针高级选项（进程 / 入站端口 / 模式）
+              </span>
+              <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                {probeMode}{simInPort ? ` · :${simInPort}` : ''}
+              </span>
+            </button>
+            {simAdvOpen && (
+              <div className="px-3.5 pb-3 pt-1 grid grid-cols-3 gap-2">
+                <input
+                  value={simProcess}
+                  onChange={(e) => setSimProcess(e.target.value)}
+                  placeholder="进程名"
+                  className="md-input bg-[var(--surface-1)]"
+                />
+                <input
+                  type="number"
+                  value={simInPort}
+                  onChange={(e) => setSimInPort(e.target.value)}
+                  placeholder="入站端口"
+                  className="md-input bg-[var(--surface-1)] font-mono tabular"
+                />
+                <select
+                  value={probeMode}
+                  onChange={(e) => setProbeMode(e.target.value)}
+                  className="md-input bg-[var(--surface-1)]"
                 >
-                  <div className="text-[10px] text-slate-400">实测 DNS / 远端 IP</div>
-                  <div className="font-mono mt-0.5 break-all">
-                    {(diagResult.live.dnsAnswers || []).join(', ') || '-'} | {diagResult.live.remoteIp || '-'}
-                  </div>
-                </div>
-                <div className="rounded-xl p-3 surface-muted">
-                  <div className="text-[10px] text-slate-400">HTTP 状态 / 耗时</div>
-                  <div className="font-mono tabular mt-0.5">
-                    HTTP {diagResult.live.httpCode ?? '-'} · {diagResult.live.totalTimeSec ?? '-'}s
-                  </div>
-                </div>
-                <div className="rounded-xl p-3 surface-muted">
-                  <div className="text-[10px] text-slate-400">命中日志 / 错误</div>
-                  <div className="font-mono text-[11px] mt-0.5 break-all">
-                    {diagResult.live.matchedLogLine || diagResult.live.errors?.join('; ') || '-'}
-                  </div>
-                </div>
-              </>
+                  <option value="tun">TUN</option>
+                  <option value="proxy_17890">:17890</option>
+                  <option value="proxy_10820">:10820</option>
+                  <option value="dns_only">仅 DNS</option>
+                </select>
+              </div>
             )}
           </div>
-        )}
-      </div>
 
-      {/* 3. 88 用例验收套件（修复 undefinedms + 展示失败明细） */}
-      <div className="surface-card rounded-2xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-semibold">全场景分流验收套件</div>
+          {diagResult && (
+            <div className="grid sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="tonal-block p-3 sm:col-span-2">
+                <div className="text-[11px] text-[var(--text-muted)]">命中层级 / 规则</div>
+                <div className="font-semibold text-[var(--text-primary)] mt-0.5 break-all">
+                  {diagResult.offline.layer} · {diagResult.offline.matchedRule}
+                </div>
+              </div>
+              <div className="tonal-block p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">出口 / 物理网卡</div>
+                <div className="font-semibold text-[var(--text-primary)] mt-0.5">
+                  {diagResult.offline.outboundGroup} ({diagResult.offline.effectiveInterface})
+                </div>
+              </div>
+              <div className="tonal-block p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">DNS 上游</div>
+                <div className="font-mono text-[var(--text-primary)] mt-0.5 break-all">
+                  {diagResult.offline.dnsUpstream || '-'}
+                </div>
+              </div>
+              {diagResult.live && (
+                <>
+                  <div
+                    className={`rounded-[14px] p-3 ${
+                      diagResult.live.poisonedWarning ? 'bg-rose-500/12' : 'bg-emerald-500/12'
+                    }`}
+                  >
+                    <div className="text-[11px] text-[var(--text-muted)]">实测 DNS / 远端 IP</div>
+                    <div className="font-mono text-[var(--text-primary)] mt-0.5 break-all">
+                      {(diagResult.live.dnsAnswers || []).join(', ') || '-'} | {diagResult.live.remoteIp || '-'}
+                    </div>
+                  </div>
+                  <div className="tonal-block p-3">
+                    <div className="text-[11px] text-[var(--text-muted)]">HTTP 状态 / 耗时</div>
+                    <div className="font-mono tabular text-[var(--text-primary)] mt-0.5">
+                      HTTP {diagResult.live.httpCode ?? '-'} · {diagResult.live.totalTimeSec ?? '-'}s
+                    </div>
+                  </div>
+                  <div className="tonal-block p-3 sm:col-span-2">
+                    <div className="text-[11px] text-[var(--text-muted)]">命中日志 / 错误</div>
+                    <div className="font-mono text-[11px] text-[var(--text-secondary)] mt-0.5 break-all">
+                      {diagResult.live.matchedLogLine || diagResult.live.errors?.join('; ') || '-'}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 88 用例验收套件 */}
+        <div className="tonal-card p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">全场景验收（88 用例）</h2>
+            {verifyRes && (
+              <span
+                className={`text-xs font-semibold tabular ${
+                  verifyRes.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'
+                }`}
+              >
+                {verifyRes.ok ? '✓ 验收通过' : '✗ 存在失败用例'}
+              </span>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={verifyCat}
               onChange={(e) => setVerifyCat(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+              className="md-input flex-1 min-w-[160px]"
             >
               {VERIFY_CATEGORIES.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -414,7 +454,7 @@ export function DiagnosticsView({
                   setVerifyBusy(false);
                 }
               }}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="md-btn-tonal"
             >
               离线验证
             </button>
@@ -431,105 +471,118 @@ export function DiagnosticsView({
                   setVerifyBusy(false);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-medium cursor-pointer"
+              className="md-btn-primary"
             >
               {verifyBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               真机实测验收
             </button>
           </div>
-        </div>
 
-        {verifyRes && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3 text-xs tabular">
-              <span className={verifyRes.ok ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-rose-500 font-semibold'}>
-                {verifyRes.ok ? '✓ 验收通过' : '✗ 存在失败用例'}
-              </span>
-              <span>离线 {verifyRes.offline.passed}/{verifyRes.offline.total}</span>
-              {verifyRes.live && <span>真机 {verifyRes.live.passed}/{verifyRes.live.total}</span>}
-              {verifyRes.durationMs != null && <span className="text-slate-500">耗时 {verifyRes.durationMs}ms</span>}
+          {!verifyRes ? (
+            <div className="tonal-block p-5 text-center text-xs text-[var(--text-muted)]">
+              选择分类后运行离线或真机验收，校验办公/飞书/直连/海外全量分流矩阵。
             </div>
-
-            <div className="grid sm:grid-cols-3 lg:grid-cols-5 gap-2">
-              {Object.entries(verifyRes.offline.byCategory || {}).map(([cat, st]) => {
-                const ok = st.passed === st.total;
-                return (
-                  <div
-                    key={cat}
-                    className={`rounded-xl border p-2.5 text-xs tabular ${
-                      ok ? 'border-emerald-500/30 bg-emerald-500/8' : 'border-rose-500/40 bg-rose-500/10'
-                    }`}
-                  >
-                    <div className="text-[11px] text-slate-500 truncate">{cat}</div>
-                    <div className="font-semibold mt-0.5">
-                      {st.passed} / {st.total}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {allFailures.length > 0 && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/8 p-3 space-y-1.5">
-                <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                  失败用例明细 ({allFailures.length})
-                </div>
-                <div className="max-h-48 overflow-y-auto space-y-1 text-[11px] font-mono">
-                  {allFailures.map((f, idx) => (
-                    <div key={`${f.id || f.name || 'fail'}-${idx}`} className="rounded bg-white/70 dark:bg-slate-900/70 p-2 break-all">
-                      <span className="font-semibold text-rose-600">{f.id || f.name || `#${idx + 1}`}</span>
-                      {f.target ? ` (${f.target})` : ''} · 期望: {f.expected || '-'} · 实际: {f.actual || '-'}
-                      {f.error ? ` · 错误: ${f.error}` : ''}
-                    </div>
-                  ))}
-                </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)] tabular">
+                <span>离线 {verifyRes.offline.passed}/{verifyRes.offline.total}</span>
+                {verifyRes.live && <span>真机 {verifyRes.live.passed}/{verifyRes.live.total}</span>}
+                {verifyRes.durationMs != null && (
+                  <span className="text-[var(--text-muted)]">耗时 {verifyRes.durationMs}ms</span>
+                )}
               </div>
-            )}
-          </div>
-        )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {Object.entries(verifyRes.offline.byCategory || {}).map(([cat, st]) => {
+                  const ok = st.passed === st.total;
+                  return (
+                    <div
+                      key={cat}
+                      className={`rounded-[14px] p-2.5 text-xs tabular ${
+                        ok ? 'bg-emerald-500/10' : 'bg-rose-500/12'
+                      }`}
+                    >
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">{cat}</div>
+                      <div className="font-semibold text-[var(--text-primary)] mt-0.5">
+                        {st.passed} / {st.total}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {allFailures.length > 0 && (
+                <div className="rounded-2xl bg-rose-500/10 p-3 space-y-2">
+                  <div className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    失败用例明细 ({allFailures.length})
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 text-[11px] font-mono">
+                    {allFailures.map((f, idx) => (
+                      <div
+                        key={`${f.id || f.name || 'fail'}-${idx}`}
+                        className="rounded-xl bg-[var(--surface-1)]/80 px-2.5 py-2 text-[var(--text-primary)] break-all"
+                      >
+                        <span className="font-semibold text-rose-600 dark:text-rose-400">
+                          {f.id || f.name || `#${idx + 1}`}
+                        </span>
+                        {f.target ? ` (${f.target})` : ''} · 期望: {f.expected || '-'} · 实际: {f.actual || '-'}
+                        {f.error ? ` · 错误: ${f.error}` : ''}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 4. 活跃连接审计（支持 limit、搜索、一键断连、快捷加规则） */}
-      <div className="surface-card rounded-2xl p-4 space-y-3">
+      {/* 3. 活跃连接审计（未刷新时单行紧凑，刷新后无外框清爽表格） */}
+      <div className="tonal-card p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">活跃连接审计</h2>
-            <p className="text-[11px] text-slate-500 tabular">
-              {connData
-                ? `展示 ${connData.displayedCount ?? connData.connections.length} / 总活跃 ${connData.activeCount} 条 · 累计 ↑${formatBytesTotal(connData.uploadTotal)} ↓${formatBytesTotal(connData.downloadTotal)}`
-                : '点击刷新实时拉取活跃连接，支持单条断连与一键加白名单'}
-            </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">活跃连接审计</h2>
+            {connData && (
+              <span className="text-xs text-[var(--text-muted)] tabular">
+                展示 {connData.displayedCount ?? connData.connections.length} / 总活跃 {connData.activeCount} 条 · ↑
+                {formatBytesTotal(connData.uploadTotal)} ↓{formatBytesTotal(connData.downloadTotal)}
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="h-3 w-3 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                value={connSearch}
-                onChange={(e) => setConnSearch(e.target.value)}
-                placeholder="筛选域名/进程/链路..."
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-7 pr-2.5 py-1 text-xs w-44"
-              />
-            </div>
-            <select
-              value={connLimit}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setConnLimit(v);
-                void loadConns(v);
-              }}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs tabular"
-            >
-              {[20, 50, 100, 200].map((n) => (
-                <option key={n} value={n}>
-                  前 {n} 条
-                </option>
-              ))}
-            </select>
+            {connData && (
+              <>
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={connSearch}
+                    onChange={(e) => setConnSearch(e.target.value)}
+                    placeholder="筛选域名/进程/链路..."
+                    className="md-input pl-8 w-44"
+                  />
+                </div>
+                <select
+                  value={connLimit}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setConnLimit(v);
+                    void loadConns(v);
+                  }}
+                  className="md-input tabular"
+                >
+                  {[20, 50, 100, 200].map((n) => (
+                    <option key={n} value={n}>
+                      前 {n} 条
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <button
               type="button"
               disabled={connBusy}
               onClick={() => void loadConns(connLimit)}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-3 py-1.5 text-xs font-medium cursor-pointer"
+              className="md-btn-primary"
             >
               {connBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
               刷新连接
@@ -538,57 +591,61 @@ export function DiagnosticsView({
         </div>
 
         {connData && (
-          <div className="overflow-x-auto max-h-80 rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="overflow-x-auto max-h-80">
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 surface-muted text-[11px] text-slate-500">
+              <thead className="sticky top-0 bg-[var(--surface-1)] text-[11px] text-[var(--text-muted)] border-b md-divider">
                 <tr>
-                  <th className="px-3 py-2">目标 Host / IP</th>
-                  <th className="px-3 py-2">进程</th>
-                  <th className="px-3 py-2">策略链</th>
-                  <th className="px-3 py-2">流量</th>
-                  <th className="px-3 py-2 text-right">快捷操作</th>
+                  <th className="px-2.5 py-2 font-medium">目标 Host / IP</th>
+                  <th className="px-2.5 py-2 font-medium">进程</th>
+                  <th className="px-2.5 py-2 font-medium">策略链</th>
+                  <th className="px-2.5 py-2 font-medium">流量</th>
+                  <th className="px-2.5 py-2 font-medium text-right">快捷操作</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800">
+              <tbody className="divide-y md-divider">
                 {filteredConns.map((c: ConnectionItem) => {
                   const host = c.host && c.host !== '-' ? c.host : c.destinationIP || '-';
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                      <td className="px-3 py-2 font-mono max-w-[220px] truncate" title={host}>
+                    <tr key={c.id} className="hover:bg-[var(--surface-2)]/60 transition-colors">
+                      <td className="px-2.5 py-2 font-mono text-[var(--text-primary)] max-w-[220px] truncate" title={host}>
                         {host}
                       </td>
-                      <td className="px-3 py-2 text-slate-500 max-w-[120px] truncate">{c.process || '-'}</td>
-                      <td className="px-3 py-2 max-w-[220px] truncate">{(c.chains || []).join(' › ')}</td>
-                      <td className="px-3 py-2 font-mono text-[11px] tabular text-slate-500">
+                      <td className="px-2.5 py-2 text-[var(--text-secondary)] max-w-[120px] truncate">
+                        {c.process || '-'}
+                      </td>
+                      <td className="px-2.5 py-2 text-[var(--text-secondary)] max-w-[220px] truncate">
+                        {(c.chains || []).join(' › ')}
+                      </td>
+                      <td className="px-2.5 py-2 font-mono text-[11px] tabular text-[var(--text-muted)]">
                         ↑{formatBytesTotal(c.upload)} ↓{formatBytesTotal(c.download)}
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="px-2.5 py-2">
                         <div className="flex items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => onQuickAddRule('direct', host)}
-                            className="rounded border border-emerald-500/35 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+                            className="rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-medium hover:bg-emerald-500/20 cursor-pointer"
                           >
                             +直连
                           </button>
                           <button
                             type="button"
                             onClick={() => onQuickAddRule('proxy', host)}
-                            className="rounded border border-violet-500/35 px-1.5 py-0.5 text-[10px] text-violet-700 dark:text-violet-300 hover:bg-violet-500/10 cursor-pointer"
+                            className="rounded-full bg-violet-500/12 text-violet-700 dark:text-violet-300 px-2 py-0.5 text-[10px] font-medium hover:bg-violet-500/20 cursor-pointer"
                           >
                             +代理
                           </button>
                           <button
                             type="button"
                             onClick={() => onQuickAddRule('office', host)}
-                            className="rounded border border-blue-500/35 px-1.5 py-0.5 text-[10px] text-blue-700 dark:text-blue-300 hover:bg-blue-500/10 cursor-pointer"
+                            className="rounded-full bg-blue-500/12 text-blue-700 dark:text-blue-300 px-2 py-0.5 text-[10px] font-medium hover:bg-blue-500/20 cursor-pointer"
                           >
                             +办公
                           </button>
                           <button
                             type="button"
                             onClick={() => onQuickAddRule('homeport', host)}
-                            className="rounded border border-amber-500/35 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 cursor-pointer"
+                            className="rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 px-2 py-0.5 text-[10px] font-medium hover:bg-amber-500/20 cursor-pointer"
                           >
                             +住宅
                           </button>
@@ -611,7 +668,7 @@ export function DiagnosticsView({
                                 onToast('err', '关闭连接失败', e instanceof Error ? e.message : String(e));
                               }
                             }}
-                            className="rounded p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            className="md-btn-ghost p-1 hover:text-rose-500"
                           >
                             <XCircle className="h-3.5 w-3.5" />
                           </button>
@@ -626,21 +683,25 @@ export function DiagnosticsView({
         )}
       </div>
 
-      {/* 5. 实时日志流（自动重连） */}
-      <div className="surface-card rounded-2xl p-4 space-y-3">
+      {/* 4. 实时内核日志流（紧凑无框终端块，可切换高度） */}
+      <div className="tonal-card p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
             <span>实时内核日志流</span>
-            <span className="inline-flex items-center gap-1 rounded-full surface-muted px-2 py-0.5 text-[11px] font-normal">
-              {wsStatus === 'connected' ? <Wifi className="h-3 w-3 text-emerald-500" /> : <WifiOff className="h-3 w-3 text-amber-500" />}
-              {wsStatus === 'connected' ? '已连接' : wsStatus === 'reconnecting' ? '指数退避重连中...' : wsStatus}
+            <span className="tonal-pill py-0.5 text-[11px] cursor-default">
+              {wsStatus === 'connected' ? (
+                <Wifi className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <WifiOff className="h-3 w-3 text-amber-500" />
+              )}
+              {wsStatus === 'connected' ? '已连接' : wsStatus === 'reconnecting' ? '重连中' : wsStatus}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={logLevel}
               onChange={(e) => setLogLevel(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs"
+              className="md-input py-1"
             >
               <option value="all">全部级别</option>
               <option value="info">info</option>
@@ -651,29 +712,33 @@ export function DiagnosticsView({
               value={logKw}
               onChange={(e) => setLogKw(e.target.value)}
               placeholder="关键字过滤..."
-              className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs w-40"
+              className="md-input py-1 w-36"
             />
-            <button
-              type="button"
-              onClick={onTogglePauseLogs}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs cursor-pointer"
-            >
+            <button type="button" onClick={onTogglePauseLogs} className="md-btn-tonal py-1">
               {logsPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
               {logsPaused ? '继续' : '暂停'}
             </button>
-            <button
-              type="button"
-              onClick={onClearLogs}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs cursor-pointer"
-            >
+            <button type="button" onClick={onClearLogs} className="md-btn-tonal py-1">
               <Trash2 className="h-3 w-3" />
               清空
             </button>
+            <button
+              type="button"
+              onClick={() => setLogsExpanded((v) => !v)}
+              className="md-btn-ghost p-1.5"
+              title={logsExpanded ? '收起高度' : '展开高度'}
+            >
+              {logsExpanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
           </div>
         </div>
-        <div className="rounded-xl surface-muted p-3 h-60 overflow-y-auto font-mono text-[11px] space-y-1">
+        <div
+          className={`tonal-block p-3 overflow-y-auto font-mono text-[11px] space-y-1 transition-all ${
+            logsExpanded ? 'h-96' : 'h-48'
+          }`}
+        >
           {filteredLogs.length === 0 ? (
-            <div className="text-slate-400 text-center py-12">暂无匹配日志</div>
+            <div className="text-[var(--text-muted)] text-center py-10">暂无匹配日志</div>
           ) : (
             filteredLogs.map((l) => (
               <div
@@ -683,10 +748,10 @@ export function DiagnosticsView({
                     ? 'text-rose-600 dark:text-rose-400'
                     : l.type === 'warning'
                       ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-slate-600 dark:text-slate-300'
+                      : 'text-[var(--text-secondary)]'
                 }`}
               >
-                <span className="opacity-50 mr-2 tabular">{l.ts}</span>
+                <span className="opacity-55 mr-2 tabular">{l.ts}</span>
                 <span className="uppercase mr-1.5">[{l.type}]</span>
                 <span>{l.payload}</span>
               </div>
@@ -695,13 +760,13 @@ export function DiagnosticsView({
         </div>
       </div>
 
-      {/* 6. 异步系统体检 & LKG 配置快照回滚 */}
+      {/* 5. 底部 2 列：系统体检 & LKG 快照回滚 */}
       <div className="grid lg:grid-cols-2 gap-4">
-        <div className="surface-card rounded-2xl p-4 space-y-3">
+        <div className="tonal-card p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
               <Stethoscope className="h-4 w-4 text-emerald-500" />
-              异步系统体检与规则集维护
+              系统体检与规则集
             </h2>
             <div className="flex items-center gap-2">
               <button
@@ -715,7 +780,7 @@ export function DiagnosticsView({
                     setRulesBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="md-btn-tonal py-1"
               >
                 {rulesBusy && <Loader2 className="h-3 w-3 animate-spin" />}
                 更新规则集 (.mrs)
@@ -731,7 +796,7 @@ export function DiagnosticsView({
                     setDoctorBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2.5 py-1 text-xs font-medium cursor-pointer"
+                className="md-btn-primary py-1"
               >
                 {doctorBusy && <Loader2 className="h-3 w-3 animate-spin" />}
                 重新体检
@@ -740,42 +805,47 @@ export function DiagnosticsView({
           </div>
 
           {!doctor ? (
-            <div className="rounded-xl p-6 text-center text-xs text-slate-400 surface-muted">异步体检数据加载中...</div>
+            <div className="tonal-block p-6 text-center text-xs text-[var(--text-muted)]">体检数据加载中...</div>
           ) : (
             <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className={`rounded-xl border p-3 ${doctor.ok ? 'border-emerald-500/35 bg-emerald-500/10' : 'border-rose-500/40 bg-rose-500/10'}`}>
-                <div className="text-[10px] text-slate-500">整体状态</div>
-                <div className="font-semibold mt-0.5 flex items-center gap-1">
-                  {doctor.ok ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> : <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />}
+              <div className={`rounded-[14px] p-3 ${doctor.ok ? 'bg-emerald-500/12' : 'bg-rose-500/12'}`}>
+                <div className="text-[11px] text-[var(--text-muted)]">整体状态</div>
+                <div className="font-semibold text-[var(--text-primary)] mt-0.5 flex items-center gap-1.5">
+                  {doctor.ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5 text-rose-500" />
+                  )}
                   {doctor.ok ? '全部正常' : `异常 ${doctor.issues?.length || 0} 项`}
                 </div>
               </div>
-              <div className="rounded-xl p-3 surface-muted">
-                <div className="text-[10px] text-slate-500">三网卡状态</div>
-                <div className="font-mono mt-0.5">
-                  {doctor.adapters?.adapters?.office || '-'} / {doctor.adapters?.adapters?.public || '-'} / {doctor.adapters?.adapters?.metaTun || '-'}
+              <div className="tonal-block p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">三网卡状态</div>
+                <div className="font-mono text-[var(--text-primary)] mt-0.5">
+                  {doctor.adapters?.adapters?.office || '-'} / {doctor.adapters?.adapters?.public || '-'} /{' '}
+                  {doctor.adapters?.adapters?.metaTun || '-'}
                 </div>
               </div>
-              <div className="rounded-xl p-3 surface-muted">
-                <div className="text-[10px] text-slate-500">GeoIP 资产（geoip.metadb）</div>
-                <div className="font-medium mt-0.5">
-                  {doctor.assets?.geoipMetadb === false ? '缺失（Concord 必需）' : '已纳管就绪'}
+              <div className="tonal-block p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">GeoIP 资产</div>
+                <div className="font-medium text-[var(--text-primary)] mt-0.5">
+                  {doctor.assets?.geoipMetadb === false ? '缺失 geoip.metadb' : '已纳管就绪'}
                 </div>
               </div>
-              <div className="rounded-xl p-3 surface-muted">
-                <div className="text-[10px] text-slate-500">监听端口 / 进程</div>
-                <div className="font-mono tabular mt-0.5">
+              <div className="tonal-block p-3">
+                <div className="text-[11px] text-[var(--text-muted)]">监听进程</div>
+                <div className="font-mono tabular text-[var(--text-primary)] mt-0.5">
                   内核={doctor.processCounts?.hinetManager ?? '-'} · 桌面={doctor.processCounts?.hinetDesktop ?? '-'}
                 </div>
               </div>
               {doctor.weakHostSendWarning && (
-                <div className="col-span-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                <div className="col-span-2 rounded-[14px] bg-amber-500/12 p-3 text-amber-800 dark:text-amber-300 flex items-center gap-2">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   {doctor.weakHostSendWarning}
                 </div>
               )}
               {doctor.issues && doctor.issues.length > 0 && (
-                <div className="col-span-2 rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-[11px] font-mono text-rose-700 dark:text-rose-300 break-all">
+                <div className="col-span-2 rounded-[14px] bg-rose-500/12 p-3 text-[11px] font-mono text-rose-700 dark:text-rose-300 break-all">
                   异常明细: {doctor.issues.join(' | ')}
                 </div>
               )}
@@ -783,23 +853,26 @@ export function DiagnosticsView({
           )}
         </div>
 
-        <div className="surface-card rounded-2xl p-4 space-y-3">
-          <h2 className="text-sm font-semibold flex items-center gap-1.5">
-            <History className="h-4 w-4 text-blue-500" />
-            LKG 配置快照与安全回滚（{snapshots.length}）
-          </h2>
-          <div className="max-h-64 overflow-y-auto space-y-1.5">
+        <div className="tonal-card p-5 space-y-3.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold flex items-center gap-2 text-[var(--text-primary)]">
+              <History className="h-4 w-4 text-[var(--primary)]" />
+              LKG 快照与回滚
+            </h2>
+            <span className="text-xs text-[var(--text-muted)] tabular">{snapshots.length} 份</span>
+          </div>
+          <div className="max-h-64 overflow-y-auto space-y-2">
             {snapshots.length === 0 ? (
-              <div className="rounded-xl p-6 text-center text-xs text-slate-400 surface-muted">暂无配置快照</div>
+              <div className="tonal-block p-6 text-center text-xs text-[var(--text-muted)]">暂无配置快照</div>
             ) : (
               snapshots.map((s) => (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between gap-2 rounded-xl p-2.5 surface-muted text-xs"
+                  className="tonal-block px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="font-mono font-medium truncate">{s.id}</div>
-                    <div className="text-[11px] text-slate-500 truncate">{s.reason || '自动快照'}</div>
+                    <div className="font-mono font-medium text-[var(--text-primary)] truncate">{s.id}</div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">{s.reason || '自动快照'}</div>
                   </div>
                   {confirmRollbackId === s.id ? (
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -815,14 +888,14 @@ export function DiagnosticsView({
                             setRollingBack(false);
                           }
                         }}
-                        className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                        className="rounded-full bg-rose-600 hover:bg-rose-700 text-white px-3 py-1 text-[11px] font-medium cursor-pointer"
                       >
                         {rollingBack ? '回滚中...' : '确认回滚'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmRollbackId(null)}
-                        className="rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-[11px] cursor-pointer"
+                        className="md-btn-ghost py-1 text-[11px]"
                       >
                         取消
                       </button>
@@ -831,9 +904,9 @@ export function DiagnosticsView({
                     <button
                       type="button"
                       onClick={() => setConfirmRollbackId(s.id)}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] hover:border-blue-500 hover:text-blue-600 cursor-pointer shrink-0"
+                      className="md-btn-tonal bg-[var(--surface-1)] py-1 text-[11px] shrink-0"
                     >
-                      <ShieldCheck className="h-3 w-3 inline mr-1" />
+                      <ShieldCheck className="h-3 w-3" />
                       回滚
                     </button>
                   )}

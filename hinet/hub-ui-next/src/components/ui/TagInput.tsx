@@ -54,20 +54,20 @@ export function TagInput({
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5 min-h-[34px] rounded-xl p-2 surface-muted">
+      <div className="flex flex-wrap gap-1.5 min-h-[38px] tonal-block p-2.5">
         {values.length === 0 ? (
-          <span className="text-xs text-slate-400 self-center px-1">{emptyText}</span>
+          <span className="text-xs text-[var(--text-muted)] self-center px-1">{emptyText}</span>
         ) : (
           values.map((v) => (
             <span
               key={v}
-              className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-xs font-mono text-slate-700 dark:text-slate-200"
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-1)] shadow-2xs px-2.5 py-0.5 text-xs font-mono text-[var(--text-primary)]"
             >
               <span>{v}</span>
               <button
                 type="button"
                 onClick={() => remove(v)}
-                className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                className="text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
                 aria-label={`移除 ${v}`}
               >
                 <X className="h-3 w-3" />
@@ -91,13 +91,9 @@ export function TagInput({
             }
           }}
           placeholder={placeholder}
-          className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+          className="flex-1 md-input"
         />
-        <button
-          type="button"
-          onClick={() => addRaw(input)}
-          className="inline-flex items-center gap-1 rounded-lg bg-slate-800 text-white dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
-        >
+        <button type="button" onClick={() => addRaw(input)} className="md-btn-tonal">
           <Plus className="h-3.5 w-3.5" />
           添加
         </button>
@@ -109,7 +105,7 @@ export function TagInput({
               onChange([...defaultValues]);
             }}
             title="恢复推荐默认"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="md-btn-ghost"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             默认
@@ -121,7 +117,7 @@ export function TagInput({
 
       {suggestions.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-slate-400">快捷添加:</span>
+          <span className="text-[11px] text-[var(--text-muted)]">快捷添加:</span>
           {suggestions
             .filter((s) => !values.includes(s))
             .slice(0, 10)
@@ -130,7 +126,7 @@ export function TagInput({
                 key={s}
                 type="button"
                 onClick={() => addRaw(s)}
-                className="rounded-full border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors"
+                className="tonal-pill !py-0.5 !px-2.5 !text-[11px]"
               >
                 + {s}
               </button>
