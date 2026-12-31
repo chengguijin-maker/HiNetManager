@@ -423,12 +423,13 @@ export function createMonitorStore(dataDir, { retentionDays = 14 } = {}) {
     const fixLeg = (leg) => {
       if (!leg || typeof leg !== 'object') return leg;
       const badHttp = leg.statusCode >= 400 || leg.statusCode === 0;
-      const noModelOut = badHttp || (!leg.outChars && !leg.reasoningChars && !leg.firstVisibleTokenMs && !leg.firstReasoningMs);
+      const hasVisible = !badHttp && (leg.firstVisibleTokenMs != null || leg.outChars > 0);
+      const hasAnyModel = !badHttp && (hasVisible || leg.firstReasoningMs != null || leg.reasoningChars > 0);
       return {
         ...leg,
         httpTtfbMs: leg.httpTtfbMs ?? (badHttp ? leg.ttftMs : null),
-        firstVisibleTokenMs: noModelOut ? null : (leg.firstVisibleTokenMs ?? leg.ttftMs ?? null),
-        ttftMs: noModelOut ? null : (leg.ttftMs ?? null),
+        firstVisibleTokenMs: hasVisible ? (leg.firstVisibleTokenMs ?? leg.ttftMs ?? null) : null,
+        ttftMs: hasAnyModel ? (leg.ttftMs ?? null) : null,
       };
     };
     return {

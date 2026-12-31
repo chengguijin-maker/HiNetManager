@@ -330,6 +330,30 @@ test('4. 红线验证：SQLite 分层独立状态机（L1 成功绝不覆盖 L3 
 
     // 记录每日 L3 预算并关闭重启 Store，验证历史 >24h、分层状态、告警与预算全部跨重启持久化
     store1.recordDailyBudgetUsage('kiro-test', 2, 48);
+    // 回归校验：仅有 reasoning 无可见正文时，firstVisibleTokenMs 必须保持 null（严禁把思考时间冒充可见首字）
+    const reasoningOnly = {
+      ts: new Date(now + 6000).toISOString(),
+      epochMs: now + 6000,
+      targetId: 'reasoning-only-test',
+      name: 'Reasoning Only',
+      configVersion: 'cfg-r1',
+      protocol: 'anthropic-messages',
+      model: 'claude-opus-5-5',
+      layersRun: ['l3'],
+      l3: {
+        ok: true,
+        model: 'claude-opus-5-5',
+        cold: {
+          ok: true, statusCode: 200, reusedSocket: false,
+          httpTtfbMs: 500, firstReasoningMs: 600, firstVisibleTokenMs: null, ttftMs: 600,
+          outChars: 0, reasoningChars: 42, totalMs: 700,
+        },
+      },
+    };
+    const latestRo = store1.appendSample(reasoningOnly);
+    assert.equal(latestRo.l3.cold.firstReasoningMs, 600);
+    assert.equal(latestRo.l3.cold.firstVisibleTokenMs, null, '仅有 reasoning 输出时 firstVisibleTokenMs 必须为 null');
+    assert.equal(latestRo.l3.cold.ttftMs, 600);
     store1.close();
 
     const store2 = createMonitorStore(tmpDir, { retentionDays: 14 });
