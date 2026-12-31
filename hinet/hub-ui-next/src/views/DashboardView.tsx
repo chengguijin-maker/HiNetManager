@@ -7,6 +7,7 @@ import {
   Globe,
   Home,
   Layers,
+  Radio,
   Rocket,
   Wand2,
 } from 'lucide-react';
@@ -296,6 +297,36 @@ export function DashboardView({
               {config.homeport.enabled
                 ? `${config.homeport.dialer_proxy} → ${config.homeport.server || '待配置'}`
                 : '点击配置静态住宅'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('monitors')}
+            className="tonal-block hover:bg-[var(--surface-hover)] p-4 text-left transition-colors cursor-pointer group space-y-2"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    (overview?.monitorSummary?.counts?.crit || 0) > 0
+                      ? 'bg-rose-500'
+                      : (overview?.monitorSummary?.counts?.warn || 0) > 0
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                  }`}
+                />
+                <Radio className="h-3.5 w-3.5 text-[var(--primary)]" />
+                AI 链路监控
+              </span>
+              <span className="text-[10px] text-[var(--text-muted)]">
+                L1/L2/L3 · 冷/热
+              </span>
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] truncate">
+              {overview?.monitorSummary?.counts
+                ? `健康 ${overview.monitorSummary.counts.ok} · 警告 ${overview.monitorSummary.counts.warn} · 异常 ${overview.monitorSummary.counts.crit}`
+                : '点击查看 CPA / Kiro-RS / 代理链路'}
             </div>
           </button>
         </div>

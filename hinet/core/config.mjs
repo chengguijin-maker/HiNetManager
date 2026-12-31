@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { DEFAULT_LINK_MONITORS, normalizeLinkMonitorsConfig } from './monitor-probe.mjs';
 import { atomicWriteFileSync } from './sys.mjs';
+
+export { DEFAULT_LINK_MONITORS, normalizeLinkMonitorsConfig };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HINET_DIR = path.resolve(__dirname, '..');
@@ -385,6 +388,7 @@ export function loadRulesFile(rulesPath) {
 
   const homeport = normalizeHomeportConfig(parsed.homeport);
   const chainedListeners = normalizeChainedListeners(parsed.chained_listeners);
+  const linkMonitors = normalizeLinkMonitorsConfig(parsed.link_monitors);
   const rawExcludes = Array.isArray(parsed.tun?.route_exclude_address) ? parsed.tun.route_exclude_address : DEFAULT_EXCLUDES;
   return {
     engine,
@@ -424,6 +428,7 @@ export function loadRulesFile(rulesPath) {
     },
     app_listeners: appListeners,
     homeport,
+    link_monitors: linkMonitors,
     ...(chainedListeners.length > 0 ? { chained_listeners: chainedListeners } : {}),
   };
 }

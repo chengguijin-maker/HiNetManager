@@ -11,6 +11,7 @@ import {
   Moon,
   Network,
   Play,
+  Radio,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -41,6 +42,7 @@ import { ProxiesView } from './views/ProxiesView';
 import { HomeportView } from './views/HomeportView';
 import { RoutingView } from './views/RoutingView';
 import { ProfilesView } from './views/ProfilesView';
+import { MonitorsView } from './views/MonitorsView';
 import { DiagnosticsView } from './views/DiagnosticsView';
 
 const NAV_ITEMS: Array<{ id: NavViewId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -49,6 +51,7 @@ const NAV_ITEMS: Array<{ id: NavViewId; label: string; icon: React.ComponentType
   { id: 'homeport', label: '链式住宅 Homeport', icon: Home },
   { id: 'routing', label: '分流与规则', icon: Layers },
   { id: 'profiles', label: '订阅与配置', icon: Sparkles },
+  { id: 'monitors', label: '链路监控', icon: Radio },
   { id: 'diagnostics', label: '诊断与回滚', icon: Activity },
 ];
 
@@ -458,6 +461,14 @@ export function App() {
                         pushToast('err', '刷新订阅失败', e instanceof Error ? e.message : String(e));
                       }
                     }}
+                    onToast={pushToast}
+                  />
+                )}
+                {activeView === 'monitors' && (
+                  <MonitorsView
+                    config={draftConfig}
+                    credentials={credentials}
+                    onRefreshConfig={() => loadAll({ fetchDoctor: false, preserveDraft: false })}
                     onToast={pushToast}
                   />
                 )}

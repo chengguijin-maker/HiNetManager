@@ -109,6 +109,18 @@ export const HINET_SCHEMA = {
     { id: 'P5', title: 'P5 企业域与飞书协同', matchDesc: '办公内网域名、飞书/海信协同域名后缀', outboundDesc: '🏢 办公内网（强制绑定 办公 网卡）', editableField: 'office_domains' },
     { id: 'P6', title: 'P6 国内直连与海外兜底', matchDesc: 'NCSI 探测、cn-domain/cn-ip、proxy-overseas-ai 规则集与 MATCH', outboundDesc: '国内 → 🌐 互联网直连，其余 → 🚀 海外代理' },
   ],
+  linkMonitorProtocols: [
+    { id: 'anthropic-messages', label: 'Anthropic Messages (/v1/messages)', summary: '适用于 CPA、Kiro-RS 及 Anthropic 兼容网关（Claude Code / Pi）' },
+    { id: 'openai-responses', label: 'OpenAI Responses (/responses)', summary: '适用于 team-rt、Codex 等 OpenAI Responses 流式协议网关' },
+    { id: 'openai-chat', label: 'OpenAI Chat (/chat/completions)', summary: '适用于标准 OpenAI Chat Completions 兼容网关' },
+    { id: 'google-genai', label: 'Google Gemini (streamGenerateContent)', summary: '适用于 Google Gemini 原生流式接口' },
+    { id: 'none', label: '仅网络与 HTTP 探测（无 L3 模型调用）', summary: '仅做 L1 纯链路与 L2 HTTP 冷/热探测，零 Token 消耗' },
+  ],
+  linkMonitorRouteModes: [
+    { id: 'tun', label: '系统当前出口（TUN / 默认栈）', summary: '与日常浏览器、终端、Agent 真实走法完全一致' },
+    { id: 'proxy_mixed', label: '经本机混合代理 (:17890)', summary: '显式通过 HiNetManager 代理口建立 CONNECT 隧道，用于隔离代理节点质量' },
+    { id: 'direct', label: '直连（本地回环或内网基线）', summary: '用于探测 127.0.0.1 常驻热池或局域网服务' },
+  ],
   fieldHints: {
     allow_lan: { label: '允许局域网接入', hint: '开启后 17890/17820/10820 监听 0.0.0.0，供 WSL2 或同网段设备访问。', recommended: '开启 (true)' },
     block_quic_on_proxy: { label: '拦截代理 QUIC (UDP 443)', hint: '阻止浏览器走 HTTP/3 QUIC 绕过 TCP 代理，显著提升海外站点稳定性。', recommended: '开启 (true)' },
@@ -141,5 +153,7 @@ export const HINET_SCHEMA = {
     'subscriptions.prefix': { label: '节点名称前缀', hint: '自动加在每条节点名称前的标识（如 [A] ），多订阅并行时用于区分来源。' },
     'subscriptions.filter': { label: '节点包含正则', hint: '仅保留名称匹配该正则的节点（如 香港|日本|新加坡），留空表示全部保留。' },
     'subscriptions.exclude_filter': { label: '节点排除正则', hint: '过滤掉名称匹配该正则的节点（如 剩余|到期|官网|重置），避免信息节点干扰测速。' },
+    'link_monitors.daily_l3_budget': { label: 'L3 每日额度护栏', hint: '限制定时模型调用次数与输出 Token 总量，防止监控反刷网关或消耗配额。', recommended: '60 次/目标 · 20,000 Token/日' },
+    'link_monitors.cold_warm': { label: '冷连接 vs 热复用对比', hint: '同时执行新建连接与 Keep-Alive 复用连接探测，直接分离跨境 TLS 握手抖动与服务端真实推理耗时。', recommended: '开启 (true)' },
   },
 };

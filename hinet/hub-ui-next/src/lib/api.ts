@@ -9,7 +9,11 @@ import type {
   HinetConfig,
   HinetSchema,
   HomeportVerifyResponse,
+  LinkMonitorsConfig,
   LiveProbeResult,
+  MonitorAlertItem,
+  MonitorHistoryResponse,
+  MonitorStatusResponse,
   OverviewData,
   SimulateResult,
   SnapshotItem,
@@ -151,6 +155,7 @@ export function normalizeConfig(raw: Partial<HinetConfig>): HinetConfig {
           ? null
           : Number(raw.homeport.local_port),
     },
+    ...(raw.link_monitors ? { link_monitors: raw.link_monitors } : {}),
   };
 }
 
@@ -265,5 +270,23 @@ export const hinetApi = {
       method: 'POST',
       body: JSON.stringify({ id }),
       timeoutMs: 30000,
+    }),
+  getMonitorsStatus: () =>
+    request<MonitorStatusResponse>('/api/monitors/status', { timeoutMs: 15000 }),
+  getMonitorHistory: (id: string, hours = 24) =>
+    request<MonitorHistoryResponse>(`/api/monitors/history?id=${encodeURIComponent(id)}&hours=${hours}`, { timeoutMs: 15000 }),
+  getMonitorAlerts: (limit = 50) =>
+    request<{ ok: boolean; alerts: MonitorAlertItem[] }>(`/api/monitors/alerts?limit=${limit}`, { timeoutMs: 15000 }),
+  runMonitors: (payload: { id?: string; layers?: string[]; layer?: string; funnel?: boolean }) =>
+    request<{ ok: boolean; status: MonitorStatusResponse }>('/api/monitors/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 120000,
+    }),
+  saveMonitorsConfig: (link_monitors: LinkMonitorsConfig) =>
+    request<{ ok: boolean; link_monitors: LinkMonitorsConfig; status: MonitorStatusResponse }>('/api/monitors/config', {
+      method: 'PUT',
+      body: JSON.stringify({ link_monitors }),
+      timeoutMs: 20000,
     }),
 };

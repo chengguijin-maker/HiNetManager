@@ -9,7 +9,7 @@ import { HINET_SCHEMA } from './schema.mjs';
 import {
   applyPortOffset, collectHomeportDomains, generateConfig, getDefaultPaths, HOMEPORT_JUMP_GROUP,
   HOMEPORT_PROXY_NAME, loadNetworkFacts, loadNetworkFactsAsync, loadRulesFile,
-  normalizeChainedListeners, normalizeHomeportConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
+  normalizeChainedListeners, normalizeHomeportConfig, normalizeLinkMonitorsConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
   simulateTraffic, VALID_ENGINES, validateRustRegex,
 } from './core/config.mjs';
 import {
@@ -70,7 +70,7 @@ async function fetchKernel(ctlAddr, secret, apiPath, method = 'GET', bodyObj = n
 
 const cleanList = (arr) => [...new Set((arr || []).map((s) => String(s || '').trim()).filter(Boolean))];
 
-function sanitizeRulesForClient(cfg) {
+export function sanitizeRulesForClient(cfg) {
   const safe = structuredClone(cfg);
   safe.subscriptions = (safe.subscriptions || []).map((s) => ({
     id: s.id, name: s.name, enabled: s.enabled,
@@ -98,6 +98,22 @@ function sanitizeRulesForClient(cfg) {
       landing.passwordMasked = hasPassword ? '••••••••' : '';
       return { ...item, landing };
     });
+  }
+  if (safe.link_monitors && typeof safe.link_monitors === 'object' && Array.isArray(safe.link_monitors.targets)) {
+    safe.link_monitors = {
+      ...safe.link_monitors,
+      targets: safe.link_monitors.targets.map((t) => {
+        if (!t || typeof t !== 'object') return t;
+        const copy = { ...t };
+        const hasKey = Boolean(String(copy.api_key || '').trim());
+        delete copy.api_key;
+        if (hasKey) {
+          copy.hasApiKey = true;
+          copy.apiKeyMasked = '••••••••';
+        }
+        return copy;
+      }),
+    };
   }
   return safe;
 }
@@ -156,6 +172,32 @@ export function mergeEditableRules(existingRaw, patch) {
       return { ...prev, ...item, landing };
     });
     next.chained_listeners = normalizeChainedListeners(mergedList);
+  }
+  if (patch.link_monitors !== undefined) {
+    if (!patch.link_monitors || typeof patch.link_monitors !== 'object' || Array.isArray(patch.link_monitors)) {
+      throw new Error('link_monitors 必须为对象');
+    }
+    const prevLm = existingRaw?.link_monitors && typeof existingRaw.link_monitors === 'object' ? existingRaw.link_monitors : {};
+    const prevMap = new Map((Array.isArray(prevLm.targets) ? prevLm.targets : []).map((t) => [t?.id, t]));
+    const rawTargets = Array.isArray(patch.link_monitors.targets) ? patch.link_monitors.targets : prevLm.targets;
+    const mergedTargets = Array.isArray(rawTargets) ? rawTargets.map((item) => {
+      const prev = prevMap.get(item?.id) || {};
+      const nextItem = { ...prev, ...item };
+      if (item?.api_key === '' || item?.api_key === undefined || item?.api_key === null) {
+        if (prev?.api_key) nextItem.api_key = String(prev.api_key);
+        else delete nextItem.api_key;
+      } else {
+        nextItem.api_key = String(item.api_key);
+      }
+      delete nextItem.hasApiKey;
+      delete nextItem.apiKeyMasked;
+      return nextItem;
+    }) : undefined;
+    next.link_monitors = normalizeLinkMonitorsConfig({
+      ...prevLm,
+      ...patch.link_monitors,
+      ...(mergedTargets !== undefined ? { targets: mergedTargets } : {}),
+    });
   }
   for (const k of ['office_domains', 'feishu_domains', 'bypass_processes', 'office_processes', 'share_links']) {
     if (Array.isArray(next[k])) next[k] = cleanList(next[k]);
@@ -458,9 +500,93 @@ async function listCredentialsMetadata(rulesCfg, dataDir = null) {
   return [...byId.values()];
 }
 
+function createMonitorManager({ rt, rulesFile, mixedPort, autoSchedule }) {
+  let worker = null;
+  let seq = 1;
+  const pending = new Map();
+  let cachedSummary = null;
+  let closed = false;
+
+  const ensureWorker = () => {
+    if (closed) throw new Error('monitor worker 已关闭');
+    if (worker) return worker;
+    const initialCfg = loadRulesFile(rulesFile).link_monitors;
+    worker = new Worker(new URL('./core/monitor-worker.mjs', import.meta.url), {
+      workerData: {
+        config: initialCfg,
+        dataDir: rt.dataDir,
+        mixedPort,
+        agentsRoot: process.env.AGENTS_ROOT || '',
+        autoSchedule,
+      },
+    });
+    worker.on('message', (msg) => {
+      const req = msg?.reqId ? pending.get(msg.reqId) : null;
+      if (!req) return;
+      pending.delete(msg.reqId);
+      clearTimeout(req.timer);
+      if (msg.ok) {
+        if (msg.data?.counts) cachedSummary = { enabled: msg.data.enabled, counts: msg.data.counts, alertsCount: (msg.data.alerts || []).filter((a) => a.kind === 'triggered').length, updatedAt: Date.now() };
+        else if (msg.data?.status?.counts) cachedSummary = { enabled: msg.data.status.enabled, counts: msg.data.status.counts, alertsCount: (msg.data.status.alerts || []).filter((a) => a.kind === 'triggered').length, updatedAt: Date.now() };
+        req.resolve(msg.data);
+      } else {
+        req.reject(new Error(msg.error || 'monitor worker error'));
+      }
+    });
+    worker.on('exit', () => {
+      worker = null;
+      for (const [, req] of pending.entries()) {
+        clearTimeout(req.timer);
+        req.reject(new Error('monitor worker exited'));
+      }
+      pending.clear();
+    });
+    return worker;
+  };
+
+  const call = (action, payload = {}, timeoutMs = 90000) => new Promise((resolve, reject) => {
+    let w;
+    try { w = ensureWorker(); } catch (err) { return reject(err); }
+    const reqId = `m-${seq++}`;
+    const timer = setTimeout(() => {
+      pending.delete(reqId);
+      reject(new Error(`monitor ${action} timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    pending.set(reqId, { resolve, reject, timer });
+    w.postMessage({ reqId, action, payload });
+  });
+
+  if (autoSchedule) {
+    try { ensureWorker(); } catch {}
+  }
+
+  return {
+    getStatus: () => call('getStatus', {}, 15000),
+    getHistory: (id, hours = 24) => call('getHistory', { id, hours }, 15000),
+    getAlerts: (limit = 50) => call('getAlerts', { limit }, 15000),
+    runNow: (payload = {}) => call('runNow', payload, 120000),
+    reloadConfig: (config) => (worker ? call('reloadConfig', { config }, 15000) : Promise.resolve({ ok: true, lazy: true })),
+    peekSummary: () => cachedSummary,
+    close: async () => {
+      closed = true;
+      if (!worker) return;
+      const w = worker;
+      worker = null;
+      try { await w.terminate(); } catch {}
+    },
+  };
+}
+
 export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = getRuntimePaths(), genOpts = parseGenArgs([]), rulesFile: explicitRulesFile = null, ctlAddr = '127.0.0.1:19090', secret = '' } = {}) {
   const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
   const offset = Number(genOpts.portOffset) || 0;
+  const monitorAutoSchedule = !rt.sandbox && process.env.HINET_DISABLE_MONITORS !== '1';
+  const monitorManager = createMonitorManager({
+    rt,
+    rulesFile,
+    mixedPort: applyPortOffset(genOpts.portMixed, offset),
+    autoSchedule: monitorAutoSchedule,
+  });
   const doctorCache = createDoctorCache(() => runDoctorInWorker({ rt, portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
   const overviewCache = createDoctorCache(async () => {
     const [ver, proxies, pProv, rProv] = await Promise.all([
@@ -485,6 +611,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       });
       doctorCache.invalidate();
       overviewCache.invalidate();
+      if (merged.link_monitors) monitorManager.reloadConfig(merged.link_monitors).catch(() => {});
       return res;
     } catch (err) {
       if (err?.autoRolledBack === undefined) {
@@ -538,6 +665,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         runtimeDnsSummary: readRuntimeDnsSummary(rt.configFile),
         doctorSummary: { ok: snap.doctor ? snap.doctor.ok : null, pending: snap.pending, updatedAt: snap.updatedAt, durationMs: snap.durationMs, issues: snap.doctor?.issues || [] },
         doctor: snap.doctor,
+        monitorSummary: monitorManager.peekSummary(),
         status: { running: Boolean(pidState?.alive || ver), pid: pidState?.alive ? pidState.pid : null, engine: rulesCfg.engine, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}`, ...(secret ? { secret } : {}) },
         kernel: { version: ver, overseasNow: proxies?.proxies?.['🚀 海外代理']?.now || null, officeNow: proxies?.proxies?.['🏢 办公出口']?.now || null, homeportNow: proxies?.proxies?.[HOMEPORT_JUMP_GROUP]?.now || null, proxies: proxies?.proxies || {}, proxyProviders: pProv?.providers || {}, ruleProviders: rProv?.providers || {} },
       });
@@ -839,6 +967,45 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const delays = await fetchKernel(ctlAddr, secret, `/group/${encodeURIComponent(group)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, groupBudget);
       return sendJson(res, 200, { ok: true, delays });
     },
+    'GET /api/monitors/status': async (_req, res) => {
+      const data = await monitorManager.getStatus();
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'GET /api/monitors/history': async (_req, res, u) => {
+      const id = String(u.searchParams.get('id') || '').trim();
+      const hours = Number(u.searchParams.get('hours')) || 24;
+      if (!id) return sendJson(res, 400, { ok: false, error: '缺少 id 参数' });
+      const data = await monitorManager.getHistory(id, hours);
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'GET /api/monitors/alerts': async (_req, res, u) => {
+      const limit = Number(u.searchParams.get('limit')) || 50;
+      const data = await monitorManager.getAlerts(limit);
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'POST /api/monitors/run': async (req, res) => {
+      const body = await readBody(req);
+      const data = await monitorManager.runNow({
+        id: body.id || '',
+        layer: body.layer || 'all',
+        layers: Array.isArray(body.layers) ? body.layers : undefined,
+        funnel: body.funnel !== false,
+      });
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'PUT /api/monitors/config': async (req, res) => {
+      const body = await readBody(req);
+      const patch = body.link_monitors && typeof body.link_monitors === 'object' ? body.link_monitors : body;
+      const saved = await withConfigLock(rt, async () => {
+        const readablePath = resolveRulesFile(rulesFile);
+        const prevRawText = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
+        const merged = mergeEditableRules(YAML.parse(prevRawText || '{}') || {}, { link_monitors: patch });
+        atomicWriteFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }));
+        await monitorManager.reloadConfig(merged.link_monitors);
+        return sanitizeRulesForClient(merged).link_monitors;
+      }, { reason: 'hub:monitors-config' });
+      return sendJson(res, 200, { ok: true, link_monitors: saved, status: await monitorManager.getStatus() });
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -925,7 +1092,14 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
   });
   const addr = server.address();
   console.log(`[hub] HiNet 全局中心 Web 控制台已监听 http://${host}:${addr.port}/`);
-  return { server, port: addr.port, close: () => new Promise((r) => server.close(() => r())) };
+  return {
+    server,
+    port: addr.port,
+    close: async () => {
+      await monitorManager.close();
+      await new Promise((r) => server.close(() => r()));
+    },
+  };
 }
 
 export function parseHubCliArgs(argv = process.argv.slice(2)) {

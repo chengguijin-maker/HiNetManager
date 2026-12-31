@@ -13,7 +13,7 @@ export type HomeportGroupId =
   | 'x'
   | 'github'
   | 'ipcheck';
-export type NavViewId = 'dashboard' | 'proxies' | 'homeport' | 'routing' | 'profiles' | 'diagnostics';
+export type NavViewId = 'dashboard' | 'proxies' | 'homeport' | 'routing' | 'profiles' | 'monitors' | 'diagnostics';
 export type ThemePreference = 'light' | 'dark' | 'system';
 
 export interface SubscriptionItem {
@@ -107,6 +107,7 @@ export interface HinetConfig {
   };
   app_listeners: AppListenerItem[];
   homeport: HomeportConfig;
+  link_monitors?: LinkMonitorsConfig;
 }
 
 export interface SchemaChoice {
@@ -173,6 +174,12 @@ export interface OverviewData {
     issues?: string[];
   };
   doctor?: DoctorReport | null;
+  monitorSummary?: {
+    enabled: boolean;
+    counts: { total: number; enabled: number; ok: number; warn: number; crit: number; pending: number };
+    alertsCount: number;
+    updatedAt?: number;
+  } | null;
   status?: {
     running: boolean;
     pid: number | null;
@@ -421,3 +428,188 @@ export const DEFAULT_HOMEPORT: HomeportConfig = {
   block_anthropic_ipv6: true,
   force_doh: true,
 };
+
+export type MonitorProtocol = 'none' | 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'google-genai';
+export type MonitorAuthHeader = 'auto' | 'x-api-key' | 'bearer' | 'none';
+
+export interface LinkMonitorTarget {
+  id: string;
+  name: string;
+  enabled: boolean;
+  group: string;
+  route_mode: string;
+  base_url: string;
+  protocol: MonitorProtocol;
+  auth_header: MonitorAuthHeader;
+  cred_id: string;
+  cred_field: string;
+  hasApiKey?: boolean;
+  l1: { enabled: boolean; interval_sec: number; samples: number; timeout_ms: number };
+  l2: { enabled: boolean; interval_sec: number; path: string; method: 'GET' | 'HEAD'; cold_warm: boolean; timeout_ms: number };
+  l3: { enabled: boolean; interval_sec: number; model: string; max_tokens: number; prompt: string; cold_warm: boolean; timeout_ms: number };
+  thresholds: {
+    loss_crit_pct: number;
+    tls_warn_ms: number;
+    tls_crit_ms: number;
+    warm_ttfb_warn_ms: number;
+    warm_ttft_warn_ms: number;
+    max_chunk_gap_warn_ms: number;
+    baseline_multiplier: number;
+  };
+}
+
+export interface LinkMonitorsConfig {
+  enabled: boolean;
+  max_concurrency: number;
+  history_retention_days: number;
+  daily_l3_budget: { max_calls_per_target: number; max_output_tokens_total: number };
+  alerting: { consecutive_failures: number; cooldown_minutes: number };
+  targets: LinkMonitorTarget[];
+}
+
+export interface TracedHttpSample {
+  ok: boolean;
+  statusCode: number;
+  reusedSocket: boolean;
+  dnsMs: number;
+  tcpMs: number;
+  tlsMs: number;
+  connectMs: number;
+  uploadMs: number;
+  serverTtfbMs: number | null;
+  ttftMs: number | null;
+  reasoningMs: number;
+  streamGenMs: number;
+  totalMs: number;
+  maxChunkGapMs: number;
+  chunks: number;
+  outTokens: number;
+  outChars: number;
+  tps: number | null;
+  tpotMs: number | null;
+  error: string | null;
+}
+
+export interface MonitorProbeSnapshot {
+  ts: string;
+  epochMs: number;
+  durationMs: number;
+  targetId: string;
+  layersRun: string[];
+  l1UpdatedAt?: string | null;
+  l2UpdatedAt?: string | null;
+  l3UpdatedAt?: string | null;
+  l1: {
+    ok: boolean;
+    reachable: boolean;
+    samples: number;
+    succeeded: number;
+    lossPct: number;
+    remoteIp: string;
+    transparentProxyDetected: boolean;
+    dnsP50ms: number | null;
+    tcpP50ms: number | null;
+    tlsP50ms: number | null;
+    tlsP90ms: number | null;
+    connectP50ms: number | null;
+    jitterMs: number | null;
+    error: string | null;
+  } | null;
+  l2: {
+    ok: boolean;
+    url: string;
+    cold: TracedHttpSample;
+    warm: TracedHttpSample | null;
+    keepaliveReused: boolean | null;
+    keepaliveGainMs: number | null;
+    error: string | null;
+  } | null;
+  l3: {
+    skipped?: boolean;
+    ok: boolean;
+    model?: string;
+    protocol?: string;
+    cold?: TracedHttpSample;
+    warm?: TracedHttpSample | null;
+    keepaliveReused?: boolean | null;
+    coldWarmTtftDeltaMs?: number | null;
+    coldWarmTotalDeltaMs?: number | null;
+    error?: string | null;
+  } | null;
+  diagnosis: {
+    level: 'ok' | 'warn' | 'crit';
+    code: string;
+    label: string;
+    summary: string;
+  };
+  baseline?: {
+    samples: number;
+    availabilityPct: number;
+    tlsP50ms: number | null;
+    tlsP90ms: number | null;
+    warmTtfbP50ms: number | null;
+    warmTtftP50ms: number | null;
+    warmTtftP90ms: number | null;
+  } | null;
+}
+
+export interface MonitorAlertItem {
+  id: string;
+  ts: string;
+  epochMs: number;
+  targetId: string;
+  targetName: string;
+  kind: 'triggered' | 'resolved';
+  level: 'ok' | 'warn' | 'crit';
+  code: string;
+  consecutive?: number;
+  durationSec?: number;
+  summary: string;
+}
+
+export interface MonitorStatusResponse {
+  ok: boolean;
+  enabled: boolean;
+  autoSchedule: boolean;
+  activeTasks: number;
+  budgetDay: string;
+  dailyL3Budget: {
+    max_calls_per_target: number;
+    max_output_tokens_total: number;
+    totalOutputTokensUsed: number;
+    callsByTarget: Record<string, number>;
+  };
+  counts: { total: number; enabled: number; ok: number; warn: number; crit: number; pending: number };
+  items: Array<{
+    target: LinkMonitorTarget;
+    latest: MonitorProbeSnapshot | null;
+    running: boolean;
+    nextRunAt: { l1: string | null; l2: string | null; l3: string | null };
+    l3BudgetUsedCalls: number;
+    l3FailStreak: number;
+  }>;
+  alerts: MonitorAlertItem[];
+}
+
+export interface MonitorHistoryResponse {
+  ok: boolean;
+  targetId: string;
+  hours: number;
+  points: Array<{
+    ts: string;
+    epochMs: number;
+    level: string;
+    code: string;
+    l1LossPct: number | null;
+    l1TlsP50ms: number | null;
+    l2ColdMs: number | null;
+    l2WarmMs: number | null;
+    l2ColdTlsMs: number | null;
+    l2WarmTtfbMs: number | null;
+    l3ColdTtftMs: number | null;
+    l3WarmTtftMs: number | null;
+    l3WarmTps: number | null;
+    l3MaxGapMs: number | null;
+  }>;
+  baseline: MonitorProbeSnapshot['baseline'];
+}

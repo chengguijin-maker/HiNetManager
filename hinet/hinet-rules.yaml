@@ -141,3 +141,103 @@ homeport:
   local_port: null
   block_anthropic_ipv6: true
   force_doh: true
+
+# 四层链路长期监控（L1 纯链路 + L2 HTTP 冷/热 + L3 单纯模型调用冷/热 + 异常自动归因）
+# 凭据统一通过 cred_id 经 device-ctx 动态读取，严禁在此填写明文密钥
+link_monitors:
+  enabled: true
+  max_concurrency: 2
+  history_retention_days: 14
+  daily_l3_budget:
+    max_calls_per_target: 60
+    max_output_tokens_total: 20000
+  alerting:
+    consecutive_failures: 2
+    cooldown_minutes: 30
+  targets:
+    - id: claude-cpa
+      name: "Claude / Pi · CPA 网关"
+      enabled: true
+      group: claude-code
+      route_mode: tun
+      base_url: "https://cpa.52oranges.com"
+      protocol: anthropic-messages
+      auth_header: x-api-key
+      cred_id: cpa-client
+      cred_field: token
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 6000 }
+      l2: { enabled: true, interval_sec: 180, path: "/v1/models", method: GET, cold_warm: true, timeout_ms: 10000 }
+      l3: { enabled: true, interval_sec: 900, model: "claude-opus-5-5", max_tokens: 24, prompt: "List 1 to 10 comma-separated.", cold_warm: true, timeout_ms: 20000 }
+      thresholds: { loss_crit_pct: 20, tls_warn_ms: 1200, tls_crit_ms: 3500, warm_ttfb_warn_ms: 1200, warm_ttft_warn_ms: 3500, max_chunk_gap_warn_ms: 1800, baseline_multiplier: 2.5 }
+
+    - id: claude-kiro-rs
+      name: "Claude / Pi · Kiro-RS 网关"
+      enabled: true
+      group: claude-code
+      route_mode: tun
+      base_url: "https://kiro.52oranges.com"
+      protocol: anthropic-messages
+      auth_header: x-api-key
+      cred_id: kiro-rs-admin
+      cred_field: api_key
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 6000 }
+      l2: { enabled: true, interval_sec: 180, path: "/v1/models", method: GET, cold_warm: true, timeout_ms: 10000 }
+      l3: { enabled: true, interval_sec: 900, model: "claude-opus-5-5", max_tokens: 24, prompt: "List 1 to 10 comma-separated.", cold_warm: true, timeout_ms: 20000 }
+      thresholds: { loss_crit_pct: 20, tls_warn_ms: 1200, tls_crit_ms: 3500, warm_ttfb_warn_ms: 1200, warm_ttft_warn_ms: 3500, max_chunk_gap_warn_ms: 1800, baseline_multiplier: 2.5 }
+
+    - id: pi-team-rt
+      name: "Pi · team-rt (GPT-6.3-Astra)"
+      enabled: true
+      group: pi-codex
+      route_mode: tun
+      base_url: "https://rt.cnlion.qzz.io/v1"
+      protocol: openai-responses
+      auth_header: bearer
+      cred_id: team-rt-api
+      cred_field: api_key
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 6000 }
+      l2: { enabled: true, interval_sec: 180, path: "/models", method: GET, cold_warm: true, timeout_ms: 10000 }
+      l3: { enabled: true, interval_sec: 900, model: "gpt-6.3-astra", max_tokens: 24, prompt: "List 1 to 10 comma-separated.", cold_warm: true, timeout_ms: 20000 }
+      thresholds: { loss_crit_pct: 20, tls_warn_ms: 1200, tls_crit_ms: 3500, warm_ttfb_warn_ms: 1200, warm_ttft_warn_ms: 4000, max_chunk_gap_warn_ms: 2000, baseline_multiplier: 2.5 }
+
+    - id: openai-chatgpt
+      name: "Codex · ChatGPT 上游"
+      enabled: true
+      group: pi-codex
+      route_mode: tun
+      base_url: "https://chatgpt.com"
+      protocol: none
+      auth_header: none
+      cred_id: ""
+      cred_field: api_key
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 6000 }
+      l2: { enabled: true, interval_sec: 180, path: "/", method: HEAD, cold_warm: true, timeout_ms: 10000 }
+      l3: { enabled: false, interval_sec: 1800, model: "", max_tokens: 24, prompt: "", cold_warm: true, timeout_ms: 20000 }
+
+    - id: google-cloudcode
+      name: "Antigravity · Google CloudCode"
+      enabled: true
+      group: antigravity
+      route_mode: tun
+      base_url: "https://cloudcode-pa.googleapis.com"
+      protocol: none
+      auth_header: none
+      cred_id: ""
+      cred_field: api_key
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 6000 }
+      l2: { enabled: true, interval_sec: 180, path: "/", method: HEAD, cold_warm: true, timeout_ms: 10000 }
+      l3: { enabled: false, interval_sec: 1800, model: "", max_tokens: 24, prompt: "", cold_warm: true, timeout_ms: 20000 }
+
+    - id: local-hi-mcp
+      name: "本机 · hi-mcp 常驻热池基线"
+      enabled: true
+      group: local
+      route_mode: direct
+      base_url: "http://127.0.0.1:18406"
+      protocol: none
+      auth_header: none
+      cred_id: ""
+      cred_field: api_key
+      l1: { enabled: true, interval_sec: 60, samples: 3, timeout_ms: 3000 }
+      l2: { enabled: true, interval_sec: 180, path: "/health", method: GET, cold_warm: true, timeout_ms: 5000 }
+      l3: { enabled: false, interval_sec: 1800, model: "", max_tokens: 24, prompt: "", cold_warm: false, timeout_ms: 10000 }
