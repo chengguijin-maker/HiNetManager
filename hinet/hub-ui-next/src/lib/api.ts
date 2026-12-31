@@ -10,9 +10,24 @@ import type {
   HinetSchema,
   HomeportVerifyResponse,
   LiveProbeResult,
+  MonitorConfig,
+  MonitorConnMode,
+  MonitorEventsResponse,
+  MonitorLayer,
+  MonitorNodesResponse,
+  MonitorProbeResponse,
+  MonitorSampleStatus,
+  MonitorSamplesResponse,
+  MonitorStatsResponse,
+  MonitorStatusResponse,
+  MonitorWindow,
   OverviewData,
+  RoutingMode,
+  RoutingModeResponse,
+  RoutingVerifyResponse,
   SimulateResult,
   SnapshotItem,
+  TopologyResponse,
   UiVersionInfo,
   VerifyResponse,
 } from '../types/hinet';
@@ -94,6 +109,12 @@ export function normalizeConfig(raw: Partial<HinetConfig>): HinetConfig {
     engine: raw.engine === 'concord' ? 'concord' : 'mihomo',
     takeover_mode: raw.takeover_mode || 'tun',
     profile_mode: raw.profile_mode || 'company_direct',
+    routing_mode:
+      raw.routing_mode === 'direct' || raw.routing_mode === 'global' || raw.routing_mode === 'rule'
+        ? raw.routing_mode
+        : 'rule',
+    global_proxy: typeof raw.global_proxy === 'string' ? raw.global_proxy : '',
+    global_strict: raw.global_strict !== false,
     office_if: raw.office_if || '',
     public_if: raw.public_if || '',
     allow_lan: raw.allow_lan !== false,
@@ -269,4 +290,105 @@ export const hinetApi = {
     }),
   getVersion: () =>
     request<UiVersionInfo>('./api/version', { timeoutMs: 8000, cache: 'no-store' }),
+  getTopology: (view: 'logical' | 'physical' = 'logical') =>
+    request<TopologyResponse>(`./api/topology?view=${view}`, { timeoutMs: 12000, cache: 'no-store' }),
+  getRoutingMode: () =>
+    request<RoutingModeResponse>('./api/routing-mode', { timeoutMs: 12000, cache: 'no-store' }),
+  setRoutingMode: (payload: { routing_mode: RoutingMode; global_proxy?: string; global_strict?: boolean }) =>
+    request<RoutingModeResponse>('./api/routing-mode', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 45000,
+    }),
+  getMonitorStatus: () =>
+    request<MonitorStatusResponse>('./api/monitor/status', { timeoutMs: 10000, cache: 'no-store' }),
+  getMonitorNodes: (window: MonitorWindow = '24h') =>
+    request<MonitorNodesResponse>(`./api/monitor/nodes?window=${encodeURIComponent(window)}`, {
+      timeoutMs: 12000,
+      cache: 'no-store',
+    }),
+  getMonitorEvents: (params: { window?: string; kind?: string; nodeName?: string; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.window) qs.set('window', params.window);
+    if (params.kind) qs.set('kind', params.kind);
+    if (params.nodeName) qs.set('nodeName', params.nodeName);
+    qs.set('limit', String(params.limit ?? 80));
+    return request<MonitorEventsResponse>(`./api/monitor/events?${qs.toString()}`, {
+      timeoutMs: 12000,
+      cache: 'no-store',
+    });
+  },
+  getRoutingVerify: () =>
+    request<RoutingVerifyResponse>('./api/routing/verify', { timeoutMs: 15000, cache: 'no-store' }),
+  runRoutingVerify: (payload: { liveTrace?: boolean } = {}) =>
+    request<RoutingVerifyResponse>('./api/routing/verify', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 35000,
+    }),
+  getMonitorConfig: () =>
+    request<{ ok: boolean; config: MonitorConfig }>('./api/monitor/config', {
+      timeoutMs: 10000,
+      cache: 'no-store',
+    }),
+  updateMonitorConfig: (config: Partial<MonitorConfig>) =>
+    request<{ ok: boolean; config: MonitorConfig }>('./api/monitor/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+      timeoutMs: 15000,
+    }),
+  triggerMonitorProbe: (payload: {
+    targetId?: string;
+    nodeName?: string;
+    allNodes?: boolean;
+    layer?: MonitorLayer;
+    includeWarm?: boolean;
+  }) =>
+    request<MonitorProbeResponse>('./api/monitor/probe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 60000,
+    }),
+  getMonitorStats: (params: {
+    targetId?: string;
+    nodeName?: string;
+    window: MonitorWindow;
+    layer?: MonitorLayer;
+    connMode?: MonitorConnMode;
+  }) => {
+    const qs = new URLSearchParams({
+      window: params.window,
+      layer: params.layer || 'all',
+    });
+    if (params.targetId) qs.set('targetId', params.targetId);
+    if (params.nodeName) qs.set('nodeName', params.nodeName);
+    if (params.connMode) qs.set('connMode', params.connMode);
+    return request<MonitorStatsResponse>(`./api/monitor/stats?${qs.toString()}`, {
+      timeoutMs: 15000,
+      cache: 'no-store',
+    });
+  },
+  getMonitorSamples: (params: {
+    targetId?: string;
+    nodeName?: string;
+    window: MonitorWindow;
+    layer?: MonitorLayer;
+    status?: MonitorSampleStatus;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams({
+      window: params.window,
+      layer: params.layer || 'all',
+      status: params.status || 'all',
+      limit: String(params.limit ?? 50),
+      offset: String(params.offset ?? 0),
+    });
+    if (params.targetId) qs.set('targetId', params.targetId);
+    if (params.nodeName) qs.set('nodeName', params.nodeName);
+    return request<MonitorSamplesResponse>(`./api/monitor/samples?${qs.toString()}`, {
+      timeoutMs: 15000,
+      cache: 'no-store',
+    });
+  },
 };

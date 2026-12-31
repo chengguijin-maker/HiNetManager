@@ -8,11 +8,14 @@ import { Worker } from 'node:worker_threads';
 import YAML from 'yaml';
 import { HINET_SCHEMA } from './schema.mjs';
 import {
-  applyPortOffset, collectHomeportDomains, generateConfig, getDefaultPaths, HOMEPORT_JUMP_GROUP,
-  HOMEPORT_PROXY_NAME, loadNetworkFacts, loadNetworkFactsAsync, loadRulesFile,
+  applyPortOffset, buildRoutingPolicyDescriptor, collectExcludedProxyServers, collectHomeportDomains,
+  collectLocalProviderMeta, FORBIDDEN_GLOBAL_TARGETS, generateConfig, getDefaultPaths, GLOBAL_PROXY_GROUP,
+  HOMEPORT_JUMP_GROUP, HOMEPORT_PROXY_NAME, loadNetworkFacts, loadNetworkFactsAsync, loadRulesFile,
   normalizeChainedListeners, normalizeHomeportConfig, parseGenArgs, probeWindowsUpAdaptersAsync, resolveRulesFile,
-  simulateTraffic, VALID_ENGINES, validateRustRegex,
+  resolveUdpPolicy, simulateTraffic, VALID_ENGINES, VALID_ROUTING_MODES, validateGlobalProxyTarget, validateRustRegex,
 } from './core/config.mjs';
+import { createMonitorEngine } from './core/monitor-engine.mjs';
+import { buildTopology, resolveProxyChain } from './core/topology.mjs';
 import {
   atomicWriteFileSync, cmdDoctor, cmdRollback, cmdSwitchEngine, getRuntimePaths, listSnapshots,
   readSinglePidFile, resolveBinaryPath, runDryRun, safeApplyAndReload, withConfigLock,
@@ -132,6 +135,25 @@ export function mergeEditableRules(existingRaw, patch) {
     const eng = String(patch.engine || '').trim().toLowerCase();
     if (!VALID_ENGINES.includes(eng)) throw new Error(`无效 engine: ${patch.engine}（仅支持 mihomo | concord）`);
     next.engine = eng;
+  }
+  if (patch.routing_mode !== undefined) {
+    const rm = String(patch.routing_mode || '').trim().toLowerCase();
+    if (!VALID_ROUTING_MODES.includes(rm)) {
+      const err = new Error(`无效 routing_mode: ${patch.routing_mode}（仅支持 direct | rule | global）`);
+      err.statusCode = 400;
+      throw err;
+    }
+    next.routing_mode = rm;
+  }
+  if (patch.global_proxy !== undefined) {
+    next.global_proxy = String(patch.global_proxy || '').trim();
+  }
+  if (patch.global_strict !== undefined) {
+    next.global_strict = Boolean(patch.global_strict);
+  }
+  const effectiveRoutingMode = next.routing_mode || 'rule';
+  if (effectiveRoutingMode === 'global') {
+    next.global_proxy = validateGlobalProxyTarget(next.global_proxy, null);
   }
   for (const k of ['takeover_mode', 'profile_mode', 'office_if', 'public_if', 'block_quic_on_proxy', 'allow_lan', 'listen_host', 'share_links', 'bypass_processes', 'office_processes', 'office_domains', 'feishu_domains', 'app_listeners']) {
     if (patch[k] !== undefined) next[k] = patch[k];
@@ -355,7 +377,7 @@ function readRuntimeDnsSummary(configFile) {
 
 function computeConfigDiff(prevObj = {}, nextObj = {}) {
   const diff = [];
-  const keys = ['engine', 'takeover_mode', 'profile_mode', 'allow_lan', 'block_quic_on_proxy', 'listen_host', 'tun', 'dns', 'sniffer', 'homeport', 'chained_listeners', 'subscriptions', 'share_links', 'app_listeners', 'custom', 'office_domains', 'feishu_domains', 'office_processes', 'bypass_processes'];
+  const keys = ['engine', 'routing_mode', 'global_proxy', 'global_strict', 'takeover_mode', 'profile_mode', 'allow_lan', 'block_quic_on_proxy', 'listen_host', 'tun', 'dns', 'sniffer', 'homeport', 'chained_listeners', 'subscriptions', 'share_links', 'app_listeners', 'custom', 'office_domains', 'feishu_domains', 'office_processes', 'bypass_processes'];
   for (const k of keys) {
     const a = JSON.stringify(prevObj?.[k] ?? null);
     const b = JSON.stringify(nextObj?.[k] ?? null);
@@ -482,9 +504,194 @@ async function listCredentialsMetadata(rulesCfg, dataDir = null) {
   return [...byId.values()];
 }
 
-export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = getRuntimePaths(), genOpts = parseGenArgs([]), rulesFile: explicitRulesFile = null, ctlAddr = '127.0.0.1:19090', secret = '' } = {}) {
+function readLocalProvidersInfo(rulesCfg, genOpts, rt) {
+  const providersDir = genOpts?.providersDir || rt?.providersDir || '';
+  const providersMap = Object.fromEntries(
+    (rulesCfg?.subscriptions || [])
+      .filter((s) => s && s.enabled)
+      .map((s) => [s.id, { path: path.join(providersDir, `${s.id}.yaml`) }]),
+  );
+  const meta = collectLocalProviderMeta(providersMap, rt?.dataDir || '.');
+  const nodeMetaByName = {};
+  for (const pp of Object.values(providersMap)) {
+    try {
+      if (!pp.path || !fs.existsSync(pp.path)) continue;
+      if (pp.path.endsWith('.yaml') || pp.path.endsWith('.yml')) {
+        const parsed = YAML.parse(fs.readFileSync(pp.path, 'utf8'));
+        const list = Array.isArray(parsed?.proxies) ? parsed.proxies : [];
+        for (const p of list.slice(0, 500)) {
+          if (p?.name && p?.server) {
+            nodeMetaByName[String(p.name)] = { server: String(p.server), port: Number(p.port) || 443 };
+          }
+        }
+      }
+    } catch {}
+  }
+  return { ...meta, nodeMetaByName };
+}
+
+function computeConfigVersion(rulesFilePath) {
+  try {
+    const p = resolveRulesFile(rulesFilePath);
+    if (!p || !fs.existsSync(p)) return 'unknown';
+    return createHash('sha256').update(fs.readFileSync(p)).digest('hex').slice(0, 12);
+  } catch {
+    return 'unknown';
+  }
+}
+
+function computeConsistencyInfo(rulesCfg, proxiesObj, kernelReachable) {
+  const routingMode = rulesCfg?.routing_mode || 'rule';
+  if (routingMode === 'global') {
+    const configured = String(rulesCfg?.global_proxy || '').trim() || null;
+    if (!kernelReachable) {
+      return { ok: false, configured, actual: null, message: '内核控制接口不可达，无法核验实际选中出口' };
+    }
+    const actual = proxiesObj?.[GLOBAL_PROXY_GROUP]?.now || null;
+    if (!configured || actual !== configured) {
+      return {
+        ok: false,
+        configured,
+        actual,
+        message: `全局出口不一致：配置为 "${configured || '(空)'}"，内核实际选中 "${actual || '(未知)'}"`,
+      };
+    }
+    return { ok: true, configured, actual, message: `全局出口已锁定并核验一致: ${actual}` };
+  }
+  return {
+    ok: true,
+    configured: routingMode,
+    actual: kernelReachable ? routingMode : null,
+    message: kernelReachable ? `当前处于 ${routingMode === 'direct' ? '全局直连' : '规则分流'} 模式` : '内核控制接口不可达（离线推演）',
+  };
+}
+
+function collectAvailableRoutingTargets(rulesCfg, kernelProxies = {}, providerNames = []) {
+  const byName = new Map();
+  const skip = new Set(['DIRECT', 'REJECT', 'COMPATIBLE', 'PASS', 'GLOBAL', '🔁 本机回环', GLOBAL_PROXY_GROUP]);
+  const add = (name, info = {}) => {
+    const clean = String(name || '').trim();
+    if (!clean || skip.has(clean) || FORBIDDEN_GLOBAL_TARGETS.has(clean)) return;
+    if (!byName.has(clean)) {
+      byName.set(clean, {
+        name: clean,
+        kind: info.kind || 'node',
+        ...(info.type ? { type: info.type } : {}),
+        ...(info.group ? { group: info.group } : {}),
+      });
+    }
+  };
+  const groupTypes = new Set(['Selector', 'URLTest', 'Fallback', 'LoadBalance', 'Relay']);
+  const kEntries = Object.entries(kernelProxies || {});
+  const fromKernel = kEntries.length > 0;
+  for (const [name, p] of kEntries) {
+    const type = String(p?.type || '');
+    if (['Direct', 'Reject', 'Compatible', 'Pass'].includes(type) && name !== '🌐 互联网直连') continue;
+    add(name, { kind: groupTypes.has(type) ? 'group' : 'node', type: type || undefined });
+  }
+  // 补充本地配置的代理组与独立节点（确保离线或内核未重启时也能枚举）
+  add('🚀 海外代理', { kind: 'group', type: 'Selector' });
+  add('⚡ 自动测速', { kind: 'group', type: 'URLTest' });
+  add('🛡️ 故障转移', { kind: 'group', type: 'Fallback' });
+  add('🌐 互联网直连', { kind: 'node', type: 'Direct' });
+  if (rulesCfg?.homeport?.enabled) {
+    add(rulesCfg.homeport.dialer_proxy || HOMEPORT_JUMP_GROUP, { kind: 'group', type: 'Selector' });
+    add(HOMEPORT_PROXY_NAME, { kind: 'node', type: rulesCfg.homeport.protocol || 'socks5' });
+  }
+  for (const ch of rulesCfg?.chained_listeners || []) {
+    if (ch?.enabled && ch.proxy_name) add(ch.proxy_name, { kind: 'node', type: ch.landing?.type || 'ss' });
+  }
+  for (const pName of providerNames || []) {
+    add(pName, { kind: 'node', group: 'provider' });
+  }
+  return {
+    list: [...byName.values()],
+    names: new Set(byName.keys()),
+    fromKernel,
+  };
+}
+
+export async function startHubServer({
+  host = '127.0.0.1',
+  port = 19091,
+  rt = getRuntimePaths(),
+  genOpts = parseGenArgs([]),
+  rulesFile: explicitRulesFile = null,
+  ctlAddr = '127.0.0.1:19090',
+  secret = '',
+  monitorAutoStart = undefined,
+  monitorDbPath = null,
+  monitorConfigPath = null,
+  monitorRejectUnauthorized = true,
+} = {}) {
   const rulesFile = explicitRulesFile || genOpts.rulesFile || rt.rulesFile;
   const offset = Number(genOpts.portOffset) || 0;
+  const effectiveMixedPort = applyPortOffset(genOpts.portMixed, offset);
+  const effectiveOfficePort = applyPortOffset(genOpts.portOffice, offset);
+  const shouldAutoStartMonitor = monitorAutoStart !== undefined
+    ? Boolean(monitorAutoStart)
+    : (!rt.sandbox && port !== 0);
+  const prevConnSnapshots = new Map();
+  const annotateConnectionRates = (rawConns = []) => {
+    const now = Date.now();
+    const aliveIds = new Set();
+    const out = (rawConns || []).map((c) => {
+      const id = String(c?.id || '');
+      const upload = Number(c?.upload || 0);
+      const download = Number(c?.download || 0);
+      let uploadBps = Number(c?.uploadBps || 0);
+      let downloadBps = Number(c?.downloadBps || 0);
+      if (id) {
+        aliveIds.add(id);
+        const prev = prevConnSnapshots.get(id);
+        if (prev) {
+          const dtSec = (now - prev.at) / 1000;
+          if (dtSec > 0.05 && dtSec < 60) {
+            uploadBps = Math.max(0, Math.round((upload - prev.upload) / dtSec));
+            downloadBps = Math.max(0, Math.round((download - prev.download) / dtSec));
+          }
+        }
+        prevConnSnapshots.set(id, { upload, download, at: now });
+      }
+      return { ...c, uploadBps, downloadBps, upRate: uploadBps, downRate: downloadBps };
+    });
+    for (const k of prevConnSnapshots.keys()) {
+      if (!aliveIds.has(k)) prevConnSnapshots.delete(k);
+    }
+    return out;
+  };
+
+  const kernelApiFetcher = (apiPath, { method = 'GET', timeoutMs = 5000 } = {}) =>
+    fetchKernel(ctlAddr, secret, apiPath, method, null, timeoutMs);
+
+  const getMonitorContext = () => {
+    try {
+      const rulesCfg = loadRulesFile(rulesFile);
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      return {
+        routingMode: rulesCfg.routing_mode || 'rule',
+        configVersion: computeConfigVersion(rulesFile),
+        entryKind: rulesCfg.takeover_mode || 'tun',
+        exitNic: facts.publicIf || 'NET',
+        policyGroup: rulesCfg.routing_mode === 'global' ? GLOBAL_PROXY_GROUP : '🚀 海外代理',
+        nodeMetaByName: provInfo.nodeMetaByName,
+      };
+    } catch {
+      return { routingMode: 'rule', configVersion: 'unknown', entryKind: 'tun', exitNic: 'NET', policyGroup: '🚀 海外代理', nodeMetaByName: {} };
+    }
+  };
+
+  const monitorEngine = createMonitorEngine({
+    rt,
+    mixedPort: effectiveMixedPort,
+    autoStart: shouldAutoStartMonitor,
+    dbPath: monitorDbPath,
+    configPath: monitorConfigPath,
+    rejectUnauthorized: monitorRejectUnauthorized,
+    kernelApiFetcher,
+    getContext: getMonitorContext,
+  });
   const doctorCache = createDoctorCache(() => runDoctorInWorker({ rt, portOffset: offset, skipSysProxy: rt.sandbox }), 60000);
   const overviewCache = createDoctorCache(async () => {
     const [ver, proxies, pProv, rProv] = await Promise.all([
@@ -495,18 +702,78 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     ]);
     return { ver, proxies, pProv, rProv, fetchedAt: Date.now() };
   }, 1500);
-  const runApply = async (patch, reason) => withConfigLock(rt, async () => {
+  const runApply = async (patch, reason, extraGenOpts = {}) => withConfigLock(rt, async () => {
     const existedBefore = fs.existsSync(rulesFile);
     const readablePath = resolveRulesFile(rulesFile);
     const prevRawText = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
     const merged = mergeEditableRules(YAML.parse(prevRawText || '{}') || {}, patch);
     atomicWriteFileSync(rulesFile, YAML.stringify(merged, { lineWidth: 0 }));
     try {
-      const res = await safeApplyAndReload({ ...genOpts, rulesFile }, null, reason, {
+      const res = await safeApplyAndReload({ ...genOpts, ...extraGenOpts, rulesFile }, null, reason, {
         rt,
         sandbox: !rt.sandbox,
         previousRulesContent: prevRawText,
       });
+      if (merged.routing_mode === 'global' && merged.global_proxy) {
+        let lockedActual = null;
+        let lockErrMsg = null;
+        try {
+          await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(GLOBAL_PROXY_GROUP)}`, 'PUT', { name: merged.global_proxy }, 3000);
+          const verifyRes = await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(GLOBAL_PROXY_GROUP)}`, 'GET', null, 3000);
+          lockedActual = verifyRes?.now ?? null;
+          if (lockedActual !== merged.global_proxy) {
+            lockErrMsg = `回读核验失败：预期 "${merged.global_proxy}"，内核实际 "${lockedActual || '(空)'}"`;
+          }
+        } catch (lockErr) {
+          lockErrMsg = lockErr?.message || String(lockErr);
+        }
+        if (lockErrMsg) {
+          // 锁定或回读核验失败 -> 立即自动回滚磁盘规则并重新重载旧配置，禁止只记 warning 当成功！
+          let autoRolledBack = false;
+          let rollbackError = null;
+          try {
+            if (existedBefore) atomicWriteFileSync(rulesFile, prevRawText);
+            else if (fs.existsSync(rulesFile)) fs.rmSync(rulesFile, { force: true });
+            await safeApplyAndReload({ ...genOpts, rulesFile }, null, `rollback-global-lock:${reason}`, {
+              rt,
+              skipDryRun: true,
+              sandbox: !rt.sandbox,
+              previousRulesContent: prevRawText,
+            });
+            autoRolledBack = true;
+          } catch (rbErr) {
+            rollbackError = rbErr?.message || String(rbErr);
+          }
+          try {
+            monitorEngine.recordEvent({
+              kind: 'global_lock_rollback',
+              severity: 'error',
+              nodeName: merged.global_proxy,
+              title: `全局出口锁定失败并${autoRolledBack ? '已自动回滚' : '回滚异常'}`,
+              detail: { target: merged.global_proxy, actual: lockedActual, reason: lockErrMsg, autoRolledBack, rollbackError },
+            });
+          } catch {}
+          const err = new Error(`全局出口锁定核验失败：${lockErrMsg}${autoRolledBack ? '（已自动回滚至原模式）' : '（自动回滚未完成，请人工核查）'}`);
+          err.statusCode = 502;
+          err.code = 'GLOBAL_LOCK_FAILED';
+          err.autoRolledBack = autoRolledBack;
+          err.rollbackError = rollbackError;
+          throw err;
+        }
+        res.globalProxyLocked = lockedActual;
+        res.consistency = { ok: true, configured: merged.global_proxy, actual: lockedActual, message: `全局出口已锁定并核验一致: ${lockedActual}` };
+      }
+      try {
+        monitorEngine.recordEvent({
+          kind: reason.startsWith('routing-mode:') ? 'routing_mode_change' : 'config_reload',
+          severity: 'info',
+          nodeName: merged.routing_mode === 'global' ? merged.global_proxy : null,
+          title: reason.startsWith('routing-mode:')
+            ? `路由模式切换为 ${merged.routing_mode}${merged.routing_mode === 'global' ? ` (${merged.global_proxy})` : ''}`
+            : `配置已热重载 (${reason})`,
+          detail: { routingMode: merged.routing_mode || 'rule', globalProxy: merged.global_proxy || null, configVersion: computeConfigVersion(rulesFile) },
+        });
+      } catch {}
       doctorCache.invalidate();
       overviewCache.invalidate();
       return res;
@@ -555,15 +822,33 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const snap = doctorCache.peek();
       const hasBin = (eng) => { try { return Boolean(resolveBinaryPath(null, eng)); } catch { return false; } };
       const availableEngines = { mihomo: hasBin('mihomo'), concord: hasBin('concord') };
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const excluded = collectExcludedProxyServers(rulesCfg, provInfo.servers);
+      const proxiesObj = proxies?.proxies || {};
+      const kernelReachable = Boolean(ver || Object.keys(proxiesObj).length > 0);
+      const consistency = computeConsistencyInfo(rulesCfg, proxiesObj, kernelReachable);
+      const policyDesc = buildRoutingPolicyDescriptor(rulesCfg, facts, excluded, proxiesObj);
       return sendJson(res, 200, {
-        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, availableEngines, takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
+        ok: true, sandbox: rt.sandbox, engine: rulesCfg.engine, availableEngines,
+        routing_mode: rulesCfg.routing_mode || 'rule',
+        global_proxy: rulesCfg.global_proxy || '',
+        global_strict: rulesCfg.global_strict !== false,
+        consistency,
+        udpPolicy: policyDesc.udpPolicy,
+        udpSupported: policyDesc.udpSupported,
+        exceptions: policyDesc.exceptions,
+        dnsPolicy: policyDesc.dnsPolicy,
+        takeover_mode: rulesCfg.takeover_mode, profile_mode: rulesCfg.profile_mode,
         tun_stack: rulesCfg.tun?.stack || 'mixed', allow_lan: rulesCfg.allow_lan, block_quic_on_proxy: rulesCfg.block_quic_on_proxy,
         homeportEnabled: Boolean(rulesCfg.homeport?.enabled),
         runtimeDnsSummary: readRuntimeDnsSummary(rt.configFile),
         doctorSummary: { ok: snap.doctor ? snap.doctor.ok : null, pending: snap.pending, updatedAt: snap.updatedAt, durationMs: snap.durationMs, issues: snap.doctor?.issues || [] },
         doctor: snap.doctor,
-        status: { running: Boolean(pidState?.alive || ver), pid: pidState?.alive ? pidState.pid : null, engine: rulesCfg.engine, controller: ctlAddr, mixedPort: applyPortOffset(genOpts.portMixed, offset), officePort: applyPortOffset(genOpts.portOffice, offset), webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}`, ...(secret ? { secret } : {}) },
-        kernel: { version: ver, overseasNow: proxies?.proxies?.['🚀 海外代理']?.now || null, officeNow: proxies?.proxies?.['🏢 办公出口']?.now || null, homeportNow: proxies?.proxies?.[HOMEPORT_JUMP_GROUP]?.now || null, proxies: proxies?.proxies || {}, proxyProviders: pProv?.providers || {}, ruleProviders: rProv?.providers || {} },
+        status: { running: Boolean(pidState?.alive || ver), pid: pidState?.alive ? pidState.pid : null, engine: rulesCfg.engine, controller: ctlAddr, mixedPort: effectiveMixedPort, officePort: effectiveOfficePort, webuiUrl: `http://${ctlAddr}/ui/`, wsBaseUrl: `ws://${ctlAddr}`, ...(secret ? { secret } : {}) },
+        kernel: { version: ver, overseasNow: proxiesObj?.['🚀 海外代理']?.now || null, officeNow: proxiesObj?.['🏢 办公出口']?.now || null, globalNow: proxiesObj?.[GLOBAL_PROXY_GROUP]?.now || null, homeportNow: proxiesObj?.[HOMEPORT_JUMP_GROUP]?.now || null, proxies: proxiesObj, proxyProviders: pProv?.providers || {}, ruleProviders: rProv?.providers || {} },
+        monitorSummary: monitorEngine.getLatestSummaryByTarget(6 * 3600 * 1000),
+        nodeMonitorSummary: monitorEngine.getLatestSummaryByNode(24 * 3600 * 1000),
       });
     },
     'GET /api/network/adapters': async (_req, res) => sendJson(res, 200, await listNetworkAdaptersInfo(genOpts)),
@@ -740,7 +1025,16 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const body = await readBody(req);
       const rulesCfg = loadRulesFile(rulesFile);
       const facts = loadNetworkFacts({ ...genOpts, platform: 'windows', skipAdapterProbe: true });
-      return sendJson(res, 200, { ok: true, result: simulateTraffic(rulesCfg, facts, body) });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const proxiesRes = await fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 800).catch(() => null);
+      return sendJson(res, 200, {
+        ok: true,
+        result: simulateTraffic(rulesCfg, facts, {
+          ...body,
+          providerServers: provInfo.servers,
+          kernelProxies: proxiesRes?.proxies || {},
+        }),
+      });
     },
     'POST /api/probe': async (req, res) => {
       const body = await readBody(req);
@@ -866,6 +1160,342 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     'GET /api/version': async (_req, res) => {
       return sendJson(res, 200, { ok: true, ...getUiBuildInfo() });
     },
+    'GET /api/topology': async (_req, res, u) => {
+      const view = u.searchParams.get('view') === 'physical' ? 'physical' : 'logical';
+      const rulesCfg = loadRulesFile(rulesFile);
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const excludedServers = collectExcludedProxyServers(rulesCfg, provInfo.servers);
+      const [proxiesRes, connRes] = await Promise.all([
+        fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1000).catch(() => null),
+        fetchKernel(ctlAddr, secret, '/connections', 'GET', null, 1000).catch(() => null),
+      ]);
+      const kernelReachable = Boolean(proxiesRes);
+      const rawConns = Array.isArray(connRes?.connections) ? connRes.connections : [];
+      const annotatedConns = annotateConnectionRates(rawConns);
+      const nodeMonitorSummary = monitorEngine.getLatestSummaryByNode(24 * 3600 * 1000);
+      const topo = buildTopology({
+        rulesCfg,
+        facts,
+        kernelProxies: proxiesRes?.proxies || {},
+        kernelConnections: annotatedConns,
+        nodeMonitorSummary,
+        excludedServers,
+        kernelReachable,
+        view,
+        mixedPort: effectiveMixedPort,
+        officePort: effectiveOfficePort,
+      });
+      return sendJson(res, 200, topo);
+    },
+    'GET /api/routing-mode': async (_req, res) => {
+      const rulesCfg = loadRulesFile(rulesFile);
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const proxiesRes = await fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1000).catch(() => null);
+      const proxiesObj = proxiesRes?.proxies || {};
+      const kernelReachable = Boolean(proxiesRes);
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const available = collectAvailableRoutingTargets(rulesCfg, proxiesObj, provInfo.names);
+      const excluded = collectExcludedProxyServers(rulesCfg, provInfo.servers);
+      const consistency = computeConsistencyInfo(rulesCfg, proxiesObj, kernelReachable);
+      const policyDesc = buildRoutingPolicyDescriptor(rulesCfg, facts, excluded, proxiesObj);
+      return sendJson(res, 200, {
+        ok: true,
+        routing_mode: rulesCfg.routing_mode || 'rule',
+        global_proxy: rulesCfg.global_proxy || '',
+        global_strict: rulesCfg.global_strict !== false,
+        globalNow: proxiesObj?.[GLOBAL_PROXY_GROUP]?.now || null,
+        consistency,
+        udpPolicy: policyDesc.udpPolicy,
+        udpSupported: policyDesc.udpSupported,
+        udpReason: policyDesc.udpReason,
+        exceptions: policyDesc.exceptions,
+        dnsPolicy: policyDesc.dnsPolicy,
+        availableTargets: available.list,
+        protection: {
+          loopbackProtected: true,
+          lanProtected: true,
+          controlPortProtected: true,
+          proxyServersExcluded: excluded.all,
+          proxyServersExcludedCount: excluded.all.length,
+        },
+      });
+    },
+    'POST /api/routing-mode': async (req, res) => {
+      const body = await readBody(req);
+      const nextMode = String(body.routing_mode || '').trim().toLowerCase();
+      if (!VALID_ROUTING_MODES.includes(nextMode)) {
+        return sendJson(res, 400, { ok: false, error: `无效 routing_mode: ${body.routing_mode}（仅支持 direct | rule | global）` });
+      }
+      const curRules = loadRulesFile(rulesFile);
+      const nextGlobalProxy = body.global_proxy !== undefined ? String(body.global_proxy || '').trim() : String(curRules.global_proxy || '').trim();
+      const nextGlobalStrict = body.global_strict !== undefined ? Boolean(body.global_strict) : (curRules.global_strict !== false);
+      let proxiesObj = {};
+      if (nextMode === 'global') {
+        const proxiesRes = await fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1000).catch(() => null);
+        proxiesObj = proxiesRes?.proxies || {};
+        const provInfo = readLocalProvidersInfo(curRules, genOpts, rt);
+        const available = collectAvailableRoutingTargets(curRules, proxiesObj, provInfo.names);
+        validateGlobalProxyTarget(nextGlobalProxy, available.names);
+      }
+      const udpInfo = resolveUdpPolicy(
+        { ...curRules, routing_mode: nextMode, global_proxy: nextGlobalProxy, global_strict: nextGlobalStrict },
+        proxiesObj,
+      );
+      const patch = {
+        routing_mode: nextMode,
+        global_strict: nextGlobalStrict,
+        ...(nextMode === 'global' || body.global_proxy !== undefined ? { global_proxy: nextGlobalProxy } : {}),
+      };
+      const applyRes = await runApply(patch, `routing-mode:${nextMode}`, {
+        kernelProxies: proxiesObj,
+        udpSupported: udpInfo.udpSupported,
+      });
+      return sendJson(res, 200, {
+        ...applyRes,
+        routing_mode: nextMode,
+        global_proxy: nextMode === 'global' ? nextGlobalProxy : (patch.global_proxy ?? curRules.global_proxy ?? ''),
+        global_strict: nextGlobalStrict,
+        udpPolicy: udpInfo.udpPolicy,
+        udpSupported: udpInfo.udpSupported,
+      });
+    },
+    'GET /api/routing/verify': async (_req, res) => {
+      const rulesCfg = loadRulesFile(rulesFile);
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const excluded = collectExcludedProxyServers(rulesCfg, provInfo.servers);
+      const [proxiesRes, connRes] = await Promise.all([
+        fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1000).catch(() => null),
+        fetchKernel(ctlAddr, secret, '/connections', 'GET', null, 1000).catch(() => null),
+      ]);
+      const proxiesObj = proxiesRes?.proxies || {};
+      const conns = Array.isArray(connRes?.connections) ? connRes.connections : [];
+      const kernelReachable = Boolean(proxiesRes);
+      const sampleTargets = [
+        { target: '127.0.0.1', label: '本机回环' },
+        { target: '192.168.1.1', label: '局域网私网' },
+        { target: 'tvjira.hisense.com', label: '办公内网域名' },
+        { target: 'www.msftconnecttest.com', label: 'Windows 网络探测' },
+        { target: 'www.baidu.com', label: '国内网站' },
+        { target: 'www.google.com', label: '海外网站' },
+        ...(excluded.all[0] ? [{ target: excluded.all[0], label: '代理服务器引导排除' }] : []),
+      ];
+      const checks = sampleTargets.map((item) => {
+        const sim = simulateTraffic(rulesCfg, facts, { target: item.target, providerServers: provInfo.servers, kernelProxies: proxiesObj });
+        const matchedConn = conns.find((c) => {
+          const h = String(c.metadata?.host || c.metadata?.destinationIP || '').toLowerCase();
+          return h && (h === item.target.toLowerCase() || h.endsWith(`.${item.target.toLowerCase()}`));
+        });
+        let actualOutbound = null;
+        let proxyChain = [];
+        let matchedRule = sim.matchedRule;
+        let status = 'unverified';
+        let reason = '当前无对应活跃连接，按配置规则推演';
+        if (matchedConn) {
+          proxyChain = Array.isArray(matchedConn.chains) ? matchedConn.chains : [];
+          actualOutbound = proxyChain[0] || proxyChain.at(-1) || null;
+          matchedRule = matchedConn.rule ? `${matchedConn.rule}${matchedConn.rulePayload ? `,${matchedConn.rulePayload}` : ''}` : sim.matchedRule;
+          const matchesExpected = proxyChain.some((x) => x === sim.outboundGroup || String(x).includes(sim.outboundGroup))
+            || actualOutbound === sim.outboundGroup;
+          status = matchesExpected ? 'pass' : 'mismatch';
+          reason = matchesExpected ? '实时连接代理链与预期出口一致' : `实时连接走 ${actualOutbound}，与预期 ${sim.outboundGroup} 不一致`;
+        } else if (kernelReachable && (sim.layer === 'GLOBAL' || sim.outboundGroup === '🚀 海外代理')) {
+          const groupName = sim.layer === 'GLOBAL' ? GLOBAL_PROXY_GROUP : '🚀 海外代理';
+          const resolved = resolveProxyChain(groupName, proxiesObj, 8);
+          proxyChain = resolved.names;
+          actualOutbound = resolved.names[1] || resolved.leaf || null;
+          if (sim.layer === 'GLOBAL') {
+            const ok = proxiesObj?.[GLOBAL_PROXY_GROUP]?.now === rulesCfg.global_proxy;
+            status = ok ? 'pass' : 'mismatch';
+            reason = ok ? `全局出口策略组已核验锁定为 ${rulesCfg.global_proxy}` : `配置全局出口为 ${rulesCfg.global_proxy}，内核实际选中 ${proxiesObj?.[GLOBAL_PROXY_GROUP]?.now || '(未知)'}`;
+          } else {
+            status = 'pass';
+            reason = `策略组当前解析链: ${resolved.names.join(' → ')}`;
+          }
+        }
+        return {
+          target: item.target,
+          label: item.label,
+          expectedOutbound: sim.outboundGroup,
+          actualOutbound,
+          matchedRule,
+          proxyChain,
+          status,
+          reason,
+        };
+      });
+      return sendJson(res, 200, {
+        ok: checks.every((c) => c.status !== 'mismatch'),
+        kernelReachable,
+        routing_mode: rulesCfg.routing_mode || 'rule',
+        updatedAt: new Date().toISOString(),
+        checks,
+      });
+    },
+    'POST /api/routing/verify': async (req, res) => {
+      const body = await readBody(req);
+      const rulesCfg = loadRulesFile(rulesFile);
+      const facts = loadNetworkFacts({ ...genOpts, platform: genOpts.platform || 'windows', skipAdapterProbe: true });
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const excluded = collectExcludedProxyServers(rulesCfg, provInfo.servers);
+      const [proxiesRes, connRes] = await Promise.all([
+        fetchKernel(ctlAddr, secret, '/proxies', 'GET', null, 1000).catch(() => null),
+        fetchKernel(ctlAddr, secret, '/connections', 'GET', null, 1000).catch(() => null),
+      ]);
+      const proxiesObj = proxiesRes?.proxies || {};
+      const conns = Array.isArray(connRes?.connections) ? connRes.connections : [];
+      const kernelReachable = Boolean(proxiesRes);
+      const inputTargets = Array.isArray(body.targets) && body.targets.length > 0
+        ? body.targets.map((t) => (typeof t === 'string' ? { target: t, label: t } : { target: String(t.target || ''), label: String(t.label || t.target || '') })).filter((x) => x.target)
+        : [
+            { target: '127.0.0.1', label: '本机回环' },
+            { target: '192.168.1.1', label: '局域网私网' },
+            { target: 'tvjira.hisense.com', label: '办公内网域名' },
+            { target: 'www.msftconnecttest.com', label: 'Windows 网络探测' },
+            { target: 'www.baidu.com', label: '国内网站' },
+            { target: 'www.google.com', label: '海外网站' },
+            ...(excluded.all[0] ? [{ target: excluded.all[0], label: '代理服务器引导排除' }] : []),
+          ];
+      let liveTrace = null;
+      if (body.liveTrace) {
+        try {
+          liveTrace = await monitorEngine.triggerProbe({ targetId: 'proxy-cloudflare-trace', layer: 'http', includeWarm: false, triggerSource: 'routing_verify' });
+        } catch (err) {
+          liveTrace = { ok: false, error: err?.message || String(err) };
+        }
+      }
+      const checks = inputTargets.map((item) => {
+        const sim = simulateTraffic(rulesCfg, facts, { target: item.target, providerServers: provInfo.servers, kernelProxies: proxiesObj });
+        const matchedConn = conns.find((c) => {
+          const h = String(c.metadata?.host || c.metadata?.destinationIP || '').toLowerCase();
+          return h && (h === item.target.toLowerCase() || h.endsWith(`.${item.target.toLowerCase()}`));
+        });
+        let actualOutbound = null;
+        let proxyChain = [];
+        let matchedRule = sim.matchedRule;
+        let status = 'unverified';
+        let reason = '当前无对应活跃连接，按配置规则推演';
+        if (matchedConn) {
+          proxyChain = Array.isArray(matchedConn.chains) ? matchedConn.chains : [];
+          actualOutbound = proxyChain[0] || proxyChain.at(-1) || null;
+          matchedRule = matchedConn.rule ? `${matchedConn.rule}${matchedConn.rulePayload ? `,${matchedConn.rulePayload}` : ''}` : sim.matchedRule;
+          const matchesExpected = proxyChain.some((x) => x === sim.outboundGroup || String(x).includes(sim.outboundGroup))
+            || actualOutbound === sim.outboundGroup;
+          status = matchesExpected ? 'pass' : 'mismatch';
+          reason = matchesExpected ? '实时连接代理链与预期出口一致' : `实时连接走 ${actualOutbound}，与预期 ${sim.outboundGroup} 不一致`;
+        } else if (kernelReachable && (sim.layer === 'GLOBAL' || sim.outboundGroup === '🚀 海外代理')) {
+          const groupName = sim.layer === 'GLOBAL' ? GLOBAL_PROXY_GROUP : '🚀 海外代理';
+          const resolved = resolveProxyChain(groupName, proxiesObj, 8);
+          proxyChain = resolved.names;
+          actualOutbound = resolved.names[1] || resolved.leaf || null;
+          if (sim.layer === 'GLOBAL') {
+            const ok = proxiesObj?.[GLOBAL_PROXY_GROUP]?.now === rulesCfg.global_proxy;
+            status = ok ? 'pass' : 'mismatch';
+            reason = ok ? `全局出口策略组已核验锁定为 ${rulesCfg.global_proxy}` : `配置全局出口为 ${rulesCfg.global_proxy}，内核实际选中 ${proxiesObj?.[GLOBAL_PROXY_GROUP]?.now || '(未知)'}`;
+          } else {
+            status = 'pass';
+            reason = `策略组当前解析链: ${resolved.names.join(' → ')}`;
+          }
+        }
+        return {
+          target: item.target,
+          label: item.label,
+          expectedOutbound: sim.outboundGroup,
+          actualOutbound,
+          matchedRule,
+          proxyChain,
+          status,
+          reason,
+        };
+      });
+      return sendJson(res, 200, {
+        ok: checks.every((c) => c.status !== 'mismatch'),
+        kernelReachable,
+        routing_mode: rulesCfg.routing_mode || 'rule',
+        updatedAt: new Date().toISOString(),
+        checks,
+        ...(liveTrace ? { liveTrace } : {}),
+      });
+    },
+    'GET /api/monitor/status': async (_req, res) => {
+      return sendJson(res, 200, monitorEngine.getStatus());
+    },
+    'GET /api/monitor/nodes': async (_req, res, u) => {
+      const winParam = u.searchParams.get('window') || '24h';
+      const windowMs = winParam === '1h' ? 3600 * 1000 : (winParam === '6h' ? 6 * 3600 * 1000 : (winParam === '7d' ? 7 * 86400 * 1000 : 24 * 3600 * 1000));
+      const byNode = monitorEngine.getLatestSummaryByNode(windowMs);
+      return sendJson(res, 200, { ok: true, window: winParam, nodes: Object.values(byNode), byNode });
+    },
+    'GET /api/monitor/events': async (_req, res, u) => {
+      const win = u.searchParams.get('window') || '24h';
+      const kind = u.searchParams.get('kind') || null;
+      const nodeName = u.searchParams.get('nodeName') || null;
+      const targetId = u.searchParams.get('targetId') || null;
+      const limit = Number(u.searchParams.get('limit')) || 100;
+      const offsetNum = Number(u.searchParams.get('offset')) || 0;
+      return sendJson(res, 200, monitorEngine.getEvents({ window: win, kind, nodeName, targetId, limit, offset: offsetNum }));
+    },
+    'GET /api/monitor/config': async (_req, res) => {
+      return sendJson(res, 200, { ok: true, config: monitorEngine.getConfig() });
+    },
+    'PUT /api/monitor/config': async (req, res) => {
+      const body = await readBody(req);
+      const patch = body.config && typeof body.config === 'object' ? body.config : body;
+      const updated = monitorEngine.updateConfig(patch);
+      return sendJson(res, 200, { ok: true, config: updated, reloadedKernel: false });
+    },
+    'POST /api/monitor/probe': async (req, res) => {
+      const body = await readBody(req);
+      if (body.allNodes) {
+        const result = await monitorEngine.probeAllNodes({
+          url: body.url || undefined,
+          timeoutMs: body.timeoutMs ? Number(body.timeoutMs) : undefined,
+          nodeNames: Array.isArray(body.nodeNames) ? body.nodeNames : undefined,
+          triggerSource: 'manual',
+        });
+        return sendJson(res, 200, result);
+      }
+      if (body.nodeName && !body.targetId) {
+        const hasTargetForNode = (monitorEngine.getConfig().targets || []).some((t) => t.nodeName === body.nodeName);
+        if (!hasTargetForNode) {
+          const result = await monitorEngine.probeNodeViaKernel({
+            nodeName: String(body.nodeName),
+            url: body.url || undefined,
+            timeoutMs: body.timeoutMs ? Number(body.timeoutMs) : undefined,
+            triggerSource: 'manual',
+          });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+      }
+      const layer = ['all', 'tcp', 'http'].includes(body.layer) ? body.layer : 'all';
+      const result = await monitorEngine.triggerProbe({
+        targetId: body.targetId || null,
+        nodeName: body.nodeName || null,
+        layer,
+        includeWarm: body.includeWarm !== false,
+        triggerSource: 'manual',
+      });
+      return sendJson(res, 200, result);
+    },
+    'GET /api/monitor/stats': async (_req, res, u) => {
+      const targetId = u.searchParams.get('targetId') || null;
+      const nodeName = u.searchParams.get('nodeName') || null;
+      const win = u.searchParams.get('window') || '24h';
+      const layer = u.searchParams.get('layer') || 'all';
+      const connMode = u.searchParams.get('connMode') || 'all';
+      return sendJson(res, 200, monitorEngine.getStats({ targetId, nodeName, window: win, layer, connMode }));
+    },
+    'GET /api/monitor/samples': async (_req, res, u) => {
+      const targetId = u.searchParams.get('targetId') || null;
+      const nodeName = u.searchParams.get('nodeName') || null;
+      const win = u.searchParams.get('window') || '24h';
+      const layer = u.searchParams.get('layer') || 'all';
+      const status = u.searchParams.get('status') || 'all';
+      const limit = Number(u.searchParams.get('limit')) || 50;
+      const offsetNum = Number(u.searchParams.get('offset')) || 0;
+      return sendJson(res, 200, monitorEngine.getSamples({ targetId, nodeName, window: win, layer, status, limit, offset: offsetNum }));
+    },
   };
 
   const server = http.createServer(async (req, res) => {
@@ -883,6 +1513,15 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
         const group = decodeURIComponent(u.pathname.slice('/api/proxies/'.length));
         const body = await readBody(req);
         await fetchKernel(ctlAddr, secret, `/proxies/${encodeURIComponent(group)}`, 'PUT', { name: body.name });
+        try {
+          monitorEngine.recordEvent({
+            kind: 'node_switch',
+            severity: 'info',
+            nodeName: String(body.name || ''),
+            title: `策略组 ${group} 切换为 ${body.name}`,
+            detail: { group, name: body.name },
+          });
+        } catch {}
         return sendJson(res, 200, { ok: true, group, name: body.name });
       }
       if (req.method === 'DELETE' && u.pathname.startsWith('/api/connections/')) {
@@ -956,6 +1595,7 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     server,
     port: addr.port,
     close: async () => {
+      monitorEngine.stop();
       await new Promise((r) => server.close(() => r()));
     },
   };

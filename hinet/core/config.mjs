@@ -22,6 +22,15 @@ const DEFAULT_EXCLUDES = ['127.0.0.0/8', '192.168.0.0/16', '10.0.0.0/8', '172.16
 const LOOPBACK_RULES = ['DOMAIN,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost,🔁 本机回环', 'DOMAIN-SUFFIX,localhost.sso360.cn,🔁 本机回环', 'IP-CIDR,127.0.0.0/8,🔁 本机回环,no-resolve', 'IP-CIDR6,::1/128,🔁 本机回环,no-resolve'];
 
 export const VALID_ENGINES = ['mihomo', 'concord'];
+export const VALID_ROUTING_MODES = ['direct', 'rule', 'global'];
+export const GLOBAL_PROXY_GROUP = '🎯 全局出口';
+export const FORBIDDEN_GLOBAL_TARGETS = new Set([
+  'REJECT',
+  'COMPATIBLE',
+  'PASS',
+  '🔁 本机回环',
+  GLOBAL_PROXY_GROUP,
+]);
 export const VALID_HOMEPORT_PROTOCOLS = ['socks5', 'http'];
 export const VALID_CHAINED_PROTOCOLS = ['mixed', 'socks', 'http'];
 export const VALID_CHAINED_LANDING_TYPES = ['ss', 'socks5', 'http'];
@@ -352,12 +361,262 @@ export function parseGenArgs(argv) {
   return opts;
 }
 
+function extractHostFromShareLink(rawLink) {
+  const link = String(rawLink || '').trim();
+  if (!link) return null;
+  if (/^vmess:\/\//i.test(link)) {
+    try {
+      const b64 = link.slice('vmess://'.length).trim();
+      const decoded = Buffer.from(b64, 'base64').toString('utf8');
+      const obj = JSON.parse(decoded);
+      if (obj?.add) return String(obj.add).trim().replace(/^\[|\]$/g, '');
+    } catch {}
+    return null;
+  }
+  try {
+    const u = new URL(link);
+    if (u.hostname) return u.hostname.replace(/^\[|\]$/g, '');
+  } catch {}
+  return null;
+}
+
+export function collectExcludedProxyServers(rulesCfg = {}, extraServers = []) {
+  const ipSet = new Set();
+  const domainSet = new Set();
+  const add = (raw) => {
+    const s = String(raw || '').trim().replace(/^\[|\]$/g, '');
+    if (!s || s === '127.0.0.1' || s === '::1' || s.toLowerCase() === 'localhost') return;
+    if (net.isIP(s) !== 0) ipSet.add(s);
+    else domainSet.add(s.toLowerCase().replace(/^\+?\.?/, ''));
+  };
+  if (rulesCfg?.homeport?.server) add(rulesCfg.homeport.server);
+  for (const ch of Array.isArray(rulesCfg?.chained_listeners) ? rulesCfg.chained_listeners : []) {
+    if (ch?.landing?.server) add(ch.landing.server);
+  }
+  for (const item of Array.isArray(rulesCfg?.share_links) ? rulesCfg.share_links : []) {
+    const uri = typeof item === 'string' ? item : (item?.enabled !== false ? item?.uri : '');
+    const h = extractHostFromShareLink(uri);
+    if (h) add(h);
+  }
+  for (const srv of Array.isArray(extraServers) ? extraServers : []) add(srv);
+  const ips = [...ipSet].sort();
+  const domains = [...domainSet].sort();
+  return { ips, domains, all: [...ips, ...domains] };
+}
+
+export function collectLocalProviderMeta(proxyProviders = {}, configBaseDir = '') {
+  const servers = [];
+  const names = [];
+  for (const pp of Object.values(proxyProviders || {})) {
+    if (!pp?.path) continue;
+    try {
+      const fullPath = path.resolve(configBaseDir || '.', pp.path);
+      if (!fs.existsSync(fullPath)) continue;
+      if (fullPath.endsWith('.yaml') || fullPath.endsWith('.yml')) {
+        const parsed = YAML.parse(fs.readFileSync(fullPath, 'utf8'));
+        const list = Array.isArray(parsed?.proxies) ? parsed.proxies : [];
+        for (const p of list.slice(0, 500)) {
+          if (p?.name) names.push(String(p.name));
+          if (p?.server) servers.push(String(p.server));
+        }
+      }
+    } catch {}
+  }
+  return { servers: [...new Set(servers)], names: [...new Set(names)] };
+}
+
+export function validateGlobalProxyTarget(globalProxy, availableNames = null) {
+  const target = String(globalProxy || '').trim();
+  if (!target) {
+    const err = new Error('全局指定代理模式下必须指定 global_proxy 目标节点或策略组');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (FORBIDDEN_GLOBAL_TARGETS.has(target)) {
+    const err = new Error(`全局指定代理目标非法（禁止选择 ${target}，防止断网或自环）`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (availableNames && availableNames.size > 0 && !availableNames.has(target)) {
+    const err = new Error(`全局指定代理目标不存在: "${target}"（请从可用节点或策略组列表中选择）`);
+    err.statusCode = 400;
+    throw err;
+  }
+  return target;
+}
+
+export function buildGlobalProtectionRules(rulesCfg, excluded) {
+  const rules = [
+    ...LOOPBACK_RULES,
+    'IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve',
+    'IP-CIDR,100.64.0.0/10,🏠 本地局域网,no-resolve',
+    'IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve',
+    'IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve',
+    'RULE-SET,private-domain,🏠 本地局域网',
+    ...NCSI_DOMAINS.map((d) => `DOMAIN-SUFFIX,${d},🌐 互联网直连`),
+  ];
+  for (const ip of excluded?.ips || []) {
+    if (net.isIPv6(ip)) rules.push(`IP-CIDR6,${ip}/128,🌐 互联网直连,no-resolve`);
+    else rules.push(`IP-CIDR,${ip}/32,🌐 互联网直连,no-resolve`);
+  }
+  for (const d of excluded?.domains || []) {
+    rules.push(`DOMAIN-SUFFIX,${d},🌐 互联网直连`);
+  }
+  return rules;
+}
+
+export function resolveUdpPolicy(rulesCfg, kernelProxies = {}, explicitUdpSupported = undefined) {
+  const routingMode = rulesCfg?.routing_mode || 'rule';
+  if (routingMode !== 'global') {
+    return {
+      udpPolicy: 'proxy',
+      udpSupported: null,
+      reason: '非全局指定代理模式按常规分流规则处理 UDP',
+    };
+  }
+  const targetName = String(rulesCfg?.global_proxy || '').trim();
+  const proxyInfo = targetName && kernelProxies && typeof kernelProxies === 'object' ? kernelProxies[targetName] : null;
+  let udpSupported = explicitUdpSupported !== undefined ? explicitUdpSupported : null;
+  if (udpSupported === null && proxyInfo && typeof proxyInfo.udp === 'boolean') {
+    udpSupported = proxyInfo.udp;
+  }
+  const strict = rulesCfg?.global_strict !== false;
+  if (udpSupported === true) {
+    return {
+      udpPolicy: 'proxy',
+      udpSupported: true,
+      reason: `目标 "${targetName}" 明确支持 UDP 转发，UDP 流量随全局出口出站`,
+    };
+  }
+  if (strict) {
+    return {
+      udpPolicy: 'reject_no_leak',
+      udpSupported,
+      reason: udpSupported === false
+        ? `目标 "${targetName}" 不支持 UDP，严格模式下已拦截 UDP 防止静默回落直连`
+        : `暂无法确认目标 "${targetName || '(未指定)'}" 的 UDP 转发能力，严格模式下已拦截 UDP 防止静默回落直连`,
+    };
+  }
+  return {
+    udpPolicy: 'warn_may_leak',
+    udpSupported,
+    reason: udpSupported === false
+      ? `目标 "${targetName}" 不支持 UDP 且严格模式已关闭，UDP 流量可能回落直连泄露`
+      : `暂无法确认目标 "${targetName || '(未指定)'}" 的 UDP 转发能力且严格模式已关闭，UDP 存在泄露风险`,
+  };
+}
+
+export function buildRoutingPolicyDescriptor(rulesCfg, facts, excludedServers = { ips: [], domains: [], all: [] }, kernelProxies = {}, explicitUdpSupported = undefined) {
+  const routingMode = rulesCfg?.routing_mode || 'rule';
+  const officeDomains = [...(rulesCfg?.office_domains || []), ...(rulesCfg?.feishu_domains || [])].map((d) => String(d || '').trim().replace(/^\+?\.?/, '')).filter(Boolean);
+  const publicDns = (rulesCfg?.dns?.public_nameservers || ['223.5.5.5', '119.29.29.29']).map((ip) => `${ip}#${facts?.publicIf || 'NET'}`);
+  const officeDns = facts?.degradedSingleNic
+    ? ['rcode://refused']
+    : ((facts?.officeDns || []).length > 0
+      ? facts.officeDns.map((ip) => `${ip}#${facts?.officeIf || '办公'}`)
+      : ['rcode://refused']);
+  const proxyDnsGroup = routingMode === 'global'
+    ? GLOBAL_PROXY_GROUP
+    : (rulesCfg?.profile_mode === 'cn_anti_gfw' ? '⚡ 自动测速' : '🚀 海外代理');
+  const overseasDns = routingMode === 'direct'
+    ? []
+    : (rulesCfg?.dns?.proxy_nameservers || ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']).map((u) => `${u}#${proxyDnsGroup}`);
+  const udpInfo = resolveUdpPolicy(rulesCfg, kernelProxies, explicitUdpSupported);
+
+  const exceptions = [
+    {
+      id: 'loopback',
+      category: 'loopback',
+      label: '本机与管理面',
+      scope: ['localhost', '127.0.0.0/8', '::1', '控制面板端口'],
+      outbound: '🔁 本机回环',
+      reason: '防止代理劫持本地服务与管理面造成死循环',
+    },
+    {
+      id: 'lan',
+      category: 'lan',
+      label: '局域网与私网',
+      scope: ['192.168.0.0/16', '100.64.0.0/10', 'rule-set:private-domain'],
+      outbound: '🏠 本地局域网',
+      reason: '保障局域网设备与虚拟专网直连互通',
+    },
+    {
+      id: 'office',
+      category: 'office',
+      label: '办公内网与企业域名',
+      scope: ['10.0.0.0/8', '172.16.0.0/12', ...officeDomains.slice(0, 6), ...(officeDomains.length > 6 ? [`等共 ${officeDomains.length} 个域名`] : [])],
+      outbound: facts?.degradedSingleNic ? 'REJECT' : '🏢 办公内网',
+      reason: facts?.degradedSingleNic ? '办公网卡离线，按 Fail-Closed 拒绝防企业域名外泄' : '企业内网与飞书协同流量强制走办公网卡',
+    },
+    {
+      id: 'ncsi',
+      category: 'ncsi',
+      label: 'Windows 网络状态探测',
+      scope: [...NCSI_DOMAINS],
+      outbound: '🌐 互联网直连',
+      reason: '避免系统误报无网络',
+    },
+  ];
+  if (routingMode !== 'direct') {
+    exceptions.push({
+      id: 'proxy_servers',
+      category: 'proxy_server',
+      label: '代理服务器引导直连',
+      scope: excludedServers?.all?.length ? [...excludedServers.all] : ['当前无显式外置节点 IP/域名'],
+      outbound: '🌐 互联网直连',
+      reason: '代理服务器自身连接与解析直连出站，防止自环死循环',
+    });
+  }
+  const lockedListeners = [
+    { name: 'office-mixed', port: 17820, target: '🏢 办公出口', lock: true },
+    ...(rulesCfg?.app_listeners || []).filter((a) => a && a.lock_target !== false).map((a) => ({ name: a.name, port: a.port, target: a.target, lock: true })),
+    ...(rulesCfg?.chained_listeners || []).filter((c) => c?.enabled).map((c) => ({ name: c.name, port: c.port, target: c.proxy_name, lock: true })),
+  ];
+  if (lockedListeners.length > 0) {
+    exceptions.push({
+      id: 'app_listeners',
+      category: 'listener',
+      label: '独立专用端口',
+      scope: lockedListeners.map((l) => `:${l.port} (${l.name} → ${l.target})`),
+      outbound: '按专口独立 sub-rules 锁定',
+      reason: '专用监听口保持与主策略隔离',
+    });
+  }
+  if (rulesCfg?.takeover_mode === 'tun' && Array.isArray(rulesCfg?.tun?.route_exclude_address) && rulesCfg.tun.route_exclude_address.length > 0) {
+    exceptions.push({
+      id: 'tun_exclude',
+      category: 'tun_exclude',
+      label: 'TUN 排除网段',
+      scope: [...rulesCfg.tun.route_exclude_address],
+      outbound: '绕过虚拟网卡直接路由',
+      reason: '私网、组播与回环网段不进入 TUN',
+    });
+  }
+
+  return {
+    udpPolicy: udpInfo.udpPolicy,
+    udpSupported: udpInfo.udpSupported,
+    udpReason: udpInfo.reason,
+    exceptions,
+    dnsPolicy: {
+      mode: routingMode,
+      domesticDns: publicDns,
+      overseasDns,
+      officeDns,
+      bootstrapDns: publicDns,
+    },
+  };
+}
+
 export function loadRulesFile(rulesPath) {
   const effectivePath = resolveRulesFile(rulesPath);
   if (!fs.existsSync(effectivePath)) throw new Error(`未找到外部规则文件: ${effectivePath}`);
   const parsed = YAML.parse(fs.readFileSync(effectivePath, 'utf8')) || {};
   const engine = String(parsed.engine ?? 'mihomo').trim().toLowerCase() || 'mihomo';
   if (!VALID_ENGINES.includes(engine)) throw new Error(`无效 engine: ${parsed.engine}（仅支持 mihomo | concord）`);
+  const routingMode = String(parsed.routing_mode ?? 'rule').trim().toLowerCase() || 'rule';
+  if (!VALID_ROUTING_MODES.includes(routingMode)) throw new Error(`无效 routing_mode: ${parsed.routing_mode}（仅支持 direct | rule | global）`);
+  const globalProxy = String(parsed.global_proxy ?? '').trim();
   const profileMode = parsed.profile_mode || (String(parsed.overseas_default || 'direct').toLowerCase() === 'direct' ? 'company_direct' : 'cn_anti_gfw');
   if (!['company_direct', 'cn_anti_gfw'].includes(profileMode)) throw new Error(`无效 profile_mode: ${profileMode}`);
   const takeoverMode = parsed.takeover_mode || (parsed.tun?.enable === false ? 'port_only' : 'tun');
@@ -388,6 +647,9 @@ export function loadRulesFile(rulesPath) {
   const rawExcludes = Array.isArray(parsed.tun?.route_exclude_address) ? parsed.tun.route_exclude_address : DEFAULT_EXCLUDES;
   return {
     engine,
+    routing_mode: routingMode,
+    global_proxy: globalProxy,
+    global_strict: parsed.global_strict !== undefined ? Boolean(parsed.global_strict) : true,
     takeover_mode: takeoverMode, profile_mode: profileMode,
     block_quic_on_proxy: Boolean(parsed.block_quic_on_proxy),
     allow_lan: parsed.allow_lan !== undefined ? Boolean(parsed.allow_lan) : true,
@@ -792,7 +1054,10 @@ function buildIngressSection(opts, rulesCfg) {
   };
 }
 
-function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen, configBaseDir) {
+function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen, configBaseDir, excludedServers = { ips: [], domains: [], all: [] }, udpInfo = { udpPolicy: 'proxy' }) {
+  const routingMode = rulesCfg.routing_mode || 'rule';
+  const isGlobal = routingMode === 'global';
+  const isDirect = routingMode === 'direct';
   const isAntiGfw = rulesCfg.profile_mode === 'cn_anti_gfw';
   const allOfficeDomains = [...rulesCfg.office_domains, ...rulesCfg.feishu_domains].map((d) => String(d || '').trim().replace(/^\+?\.?/, '')).filter(Boolean);
   const officeDomainSet = new Set(allOfficeDomains.map((d) => d.toLowerCase()));
@@ -805,14 +1070,21 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
   const officeDns = facts.degradedSingleNic ? [] : facts.officeDns.map((ip) => `${ip}#${facts.officeIf}`);
   // 办公 DNS 不可用时 fail-closed：办公/飞书域名直接返回 REFUSED，绝不回退公共 DNS 造成内网域名外泄
   const policyDns = officeDns.length > 0 ? officeDns : ['rcode://refused'];
-  const proxyDns = rulesCfg.dns.proxy_nameservers.map((u) => `${u}#${(isAntiGfw && hasProviders) ? '⚡ 自动测速' : '🚀 海外代理'}`);
+  const proxyDnsGroup = isGlobal ? GLOBAL_PROXY_GROUP : ((isAntiGfw && hasProviders) ? '⚡ 自动测速' : '🚀 海外代理');
+  const proxyDns = rulesCfg.dns.proxy_nameservers.map((u) => `${u}#${proxyDnsGroup}`);
   const homeportDohDns = rulesCfg.dns.proxy_nameservers.map((u) => `${u}#${hasProviders ? (hp?.dialer_proxy || HOMEPORT_JUMP_GROUP) : '🚀 海外代理'}`);
 
   const nameserverPolicy = {};
   for (const d of allOfficeDomains) nameserverPolicy[`+.${d}`] = [...policyDns];
   for (const d of NCSI_DOMAINS) nameserverPolicy[`+.${d}`] = [...publicDns];
+  if (isGlobal) {
+    // 代理服务器自身域名强制走公网直连引导 DNS，避免 DNS 死循环
+    for (const d of excludedServers.domains || []) {
+      nameserverPolicy[`+.${d}`] = [...publicDns];
+    }
+  }
   // Homeport force_doh：即使在 company_direct 模式下也将住宅域名注入无污染 DoH，且绝不覆盖办公/飞书域
-  if (hp?.enabled && hp.force_doh) {
+  if (!isDirect && !isGlobal && hp?.enabled && hp.force_doh) {
     for (const d of homeportDomains) {
       const key = `+.${d}`;
       if (!nameserverPolicy[key]) nameserverPolicy[key] = [...homeportDohDns];
@@ -828,7 +1100,7 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
   }
   nameserverPolicy['rule-set:cn-domain'] = [...publicDns];
   nameserverPolicy['rule-set:private-domain'] = [...publicDns];
-  if (isAntiGfw && hasProviders) nameserverPolicy['rule-set:gfw'] = [...proxyDns];
+  if (!isDirect && !isGlobal && isAntiGfw && hasProviders) nameserverPolicy['rule-set:gfw'] = [...proxyDns];
 
   const ruleProviders = {};
   for (const def of RULE_PROVIDER_DEFS) {
@@ -839,27 +1111,53 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
     ruleProviders[def.id] = { type: 'http', behavior: def.behavior, format: 'mrs', url: def.url, path: cfgRulePath, interval: 86400 };
   }
 
-  const rules = [
-    ...rulesCfg.bypass_processes.map((p) => `PROCESS-NAME,${p},🌐 互联网直连`),
-    ...rulesCfg.office_processes.map((p) => `PROCESS-NAME,${p},🏢 办公内网`),
-    ...NCSI_DOMAINS.map((d) => `DOMAIN-SUFFIX,${d},🌐 互联网直连`),
-    ...rulesCfg.custom.office.map((e) => formatCustomRule(e, '🏢 办公内网')).filter(Boolean),
-    ...rulesCfg.custom.direct.map((e) => formatCustomRule(e, '🌐 互联网直连')).filter(Boolean),
-    ...rulesCfg.custom.proxy.map((e) => formatCustomRule(e, '🚀 海外代理')).filter(Boolean),
-    ...LOOPBACK_RULES,
-    'IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve',
-    'IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve',
-    'IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve',
-    ...allOfficeDomains.map((d) => `DOMAIN-SUFFIX,${d},🏢 办公内网`),
-    // P5 Homeport 链式住宅分层：紧随办公/飞书域之后、gfw/cn-domain 之前，不含 IP-ASN
-    ...homeportDomains.map((d) => `DOMAIN-SUFFIX,${d},${HOMEPORT_PROXY_NAME}`),
-    'RULE-SET,private-domain,🏠 本地局域网',
-    ...(rulesCfg.block_quic_on_proxy ? ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'] : []),
-    ...(isAntiGfw ? ['RULE-SET,gfw,🚀 海外代理'] : []),
-    'RULE-SET,cn-domain,🌐 互联网直连',
-    'RULE-SET,cn-ip,🌐 互联网直连,no-resolve',
-    'MATCH,🚀 海外代理',
-  ];
+  let rules;
+  if (isGlobal) {
+    rules = [
+      ...buildGlobalProtectionRules(rulesCfg, excludedServers),
+      ...rulesCfg.custom.office.map((e) => formatCustomRule(e, '🏢 办公内网')).filter(Boolean),
+      ...allOfficeDomains.map((d) => `DOMAIN-SUFFIX,${d},🏢 办公内网`),
+      ...(rulesCfg.block_quic_on_proxy ? ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'] : []),
+      ...(udpInfo?.udpPolicy === 'reject_no_leak' ? ['NETWORK,UDP,REJECT'] : []),
+      `MATCH,${GLOBAL_PROXY_GROUP}`,
+    ];
+  } else if (isDirect) {
+    rules = [
+      ...LOOPBACK_RULES,
+      'IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve',
+      'IP-CIDR,100.64.0.0/10,🏠 本地局域网,no-resolve',
+      'IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve',
+      'IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve',
+      ...NCSI_DOMAINS.map((d) => `DOMAIN-SUFFIX,${d},🌐 互联网直连`),
+      ...rulesCfg.custom.office.map((e) => formatCustomRule(e, '🏢 办公内网')).filter(Boolean),
+      ...rulesCfg.custom.direct.map((e) => formatCustomRule(e, '🌐 互联网直连')).filter(Boolean),
+      ...allOfficeDomains.map((d) => `DOMAIN-SUFFIX,${d},🏢 办公内网`),
+      'RULE-SET,private-domain,🏠 本地局域网',
+      'MATCH,🌐 互联网直连',
+    ];
+  } else {
+    rules = [
+      ...rulesCfg.bypass_processes.map((p) => `PROCESS-NAME,${p},🌐 互联网直连`),
+      ...rulesCfg.office_processes.map((p) => `PROCESS-NAME,${p},🏢 办公内网`),
+      ...NCSI_DOMAINS.map((d) => `DOMAIN-SUFFIX,${d},🌐 互联网直连`),
+      ...rulesCfg.custom.office.map((e) => formatCustomRule(e, '🏢 办公内网')).filter(Boolean),
+      ...rulesCfg.custom.direct.map((e) => formatCustomRule(e, '🌐 互联网直连')).filter(Boolean),
+      ...rulesCfg.custom.proxy.map((e) => formatCustomRule(e, '🚀 海外代理')).filter(Boolean),
+      ...LOOPBACK_RULES,
+      'IP-CIDR,192.168.0.0/16,🏠 本地局域网,no-resolve',
+      'IP-CIDR,10.0.0.0/8,🏢 办公内网,no-resolve',
+      'IP-CIDR,172.16.0.0/12,🏢 办公内网,no-resolve',
+      ...allOfficeDomains.map((d) => `DOMAIN-SUFFIX,${d},🏢 办公内网`),
+      // P5 Homeport 链式住宅分层：紧随办公/飞书域之后、gfw/cn-domain 之前，不含 IP-ASN
+      ...homeportDomains.map((d) => `DOMAIN-SUFFIX,${d},${HOMEPORT_PROXY_NAME}`),
+      'RULE-SET,private-domain,🏠 本地局域网',
+      ...(rulesCfg.block_quic_on_proxy ? ['AND,((NETWORK,UDP),(DST-PORT,443)),REJECT'] : []),
+      ...(isAntiGfw ? ['RULE-SET,gfw,🚀 海外代理'] : []),
+      'RULE-SET,cn-domain,🌐 互联网直连',
+      'RULE-SET,cn-ip,🌐 互联网直连,no-resolve',
+      'MATCH,🚀 海外代理',
+    ];
+  }
 
   const sniffer = {
     enable: rulesCfg.sniffer?.enable !== false,
@@ -870,13 +1168,27 @@ function buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, dnsListen,
     'skip-domain': [...new Set([...(rulesCfg.sniffer?.skip_domains || []), 'Mijia Cloud', ...NCSI_DOMAINS.map((d) => `+.${d}`)])],
   };
 
-  // 不配置 direct-nameserver，由 mihomo 自动复用主 Resolver（含 nameserver-policy 与 fallback DoH）
-  const dns = {
-    enable: true, ipv6: false, 'enhanced-mode': 'redir-host', 'respect-rules': rulesCfg.dns.respect_rules, listen: dnsListen,
-    'default-nameserver': publicDns, 'proxy-server-nameserver': publicDns, nameserver: publicDns, fallback: proxyDns,
-    'fallback-filter': { geoip: true, 'geoip-code': 'CN', ipcidr: ['240.0.0.0/4', '0.0.0.0/32'] },
-    'nameserver-policy': nameserverPolicy,
-  };
+  // direct 模式移除 fallback: proxyDns，确保纯直连不偷跑代理 DNS；
+  // global 模式将非办公/非引导公网域名直接导向 proxyDns（proxy-server-nameserver 保持 publicDns 引导解析）。
+  const dns = isDirect
+    ? {
+        enable: true, ipv6: false, 'enhanced-mode': 'redir-host', 'respect-rules': rulesCfg.dns.respect_rules, listen: dnsListen,
+        'default-nameserver': publicDns, 'proxy-server-nameserver': publicDns, nameserver: publicDns,
+        'nameserver-policy': nameserverPolicy,
+      }
+    : (isGlobal
+      ? {
+          enable: true, ipv6: false, 'enhanced-mode': 'redir-host', 'respect-rules': rulesCfg.dns.respect_rules, listen: dnsListen,
+          'default-nameserver': publicDns, 'proxy-server-nameserver': publicDns, nameserver: proxyDns, fallback: proxyDns,
+          'fallback-filter': { geoip: true, 'geoip-code': 'CN', ipcidr: ['240.0.0.0/4', '0.0.0.0/32'] },
+          'nameserver-policy': nameserverPolicy,
+        }
+      : {
+          enable: true, ipv6: false, 'enhanced-mode': 'redir-host', 'respect-rules': rulesCfg.dns.respect_rules, listen: dnsListen,
+          'default-nameserver': publicDns, 'proxy-server-nameserver': publicDns, nameserver: publicDns, fallback: proxyDns,
+          'fallback-filter': { geoip: true, 'geoip-code': 'CN', ipcidr: ['240.0.0.0/4', '0.0.0.0/32'] },
+          'nameserver-policy': nameserverPolicy,
+        });
   return { dns, sniffer, ruleProviders, rules, homeportDomainCount: homeportDomains.length };
 }
 
@@ -968,6 +1280,31 @@ function buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport = 
 
   // 办公网卡离线时办公出口只指向故障拒绝节点，避免办公/飞书流量静默滑落到 NET 公网出口
   proxyGroups.push({ name: '🏢 办公出口', type: 'select', proxies: facts.degradedSingleNic ? ['🏢 办公内网'] : ['🏢 办公内网', '🌐 互联网直连'] });
+
+  // 全局指定代理专用策略组（避免直接 MATCH,<provider节点> 导致 -t 校验报错）
+  if (rulesCfg.routing_mode === 'global') {
+    const localProxyNames = proxies
+      .map((p) => p.name)
+      .filter((n) => n && !FORBIDDEN_GLOBAL_TARGETS.has(n));
+    const localGroupNames = proxyGroups
+      .map((g) => g.name)
+      .filter((n) => n && !FORBIDDEN_GLOBAL_TARGETS.has(n));
+    const baseCandidates = [...new Set([
+      ...localGroupNames,
+      ...localProxyNames,
+    ])];
+    const requested = String(rulesCfg.global_proxy || '').trim();
+    const orderedCandidates = requested && baseCandidates.includes(requested)
+      ? [requested, ...baseCandidates.filter((n) => n !== requested)]
+      : baseCandidates;
+    const globalGroup = {
+      name: GLOBAL_PROXY_GROUP,
+      type: 'select',
+      proxies: orderedCandidates,
+      ...(hasProviders ? { use: providerIds } : {}),
+    };
+    proxyGroups.unshift(globalGroup);
+  }
   return { proxies, proxyGroups };
 }
 
@@ -1007,6 +1344,29 @@ export function extractSimulateTarget(raw) {
   return text;
 }
 
+function matchSharedListenerRule({ rulesCfg, inPort, target, isDomain, isIp, publicDns, proxyDns, homeportDns, hit, officeHit, includeHomeport = true }) {
+  if (!inPort) return null;
+  const hp = rulesCfg.homeport;
+  const isHpPort = Boolean(includeHomeport && hp?.enabled && hp.local_port && Number(hp.local_port) === inPort);
+  const chained = (rulesCfg.chained_listeners || []).find((c) => c?.enabled && Number(c.port) === inPort);
+  const app = inPort === 17820 ? null : (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
+  if (!(inPort === 17820 || app || isHpPort || chained)) return null;
+  if (isLoopbackTarget(target, isDomain, isIp)) return hit('P2', 'SUB-RULE,LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, `命中 P2 入口专道 :${inPort} 回环规则。`);
+  if (chained) {
+    const blk = isDomain ? (chained.block_domains || []).find((d) => matchDomainSuffix(target, d)) : null;
+    if (blk) return hit('P2', `SUB-RULE,DOMAIN-SUFFIX,${blk},REJECT`, 'REJECT', 'none', publicDns, `命中 P2 链式专口 :${inPort} (${chained.name}) 更新流量拦截规则。`);
+    return hit('P2', `LISTENER,${chained.name}:${inPort}`, chained.proxy_name, undefined, proxyDns, `命中 P2 链式专口 :${inPort} (${chained.name})。`);
+  }
+  if (inPort === 17820) return officeHit('P2', `LISTENER,office-mixed:${inPort}`, '🏢 办公出口', `命中 P2 入口专道 :${inPort} (office-mixed)。`);
+  if (app && app.lock_target !== false) {
+    const isOff = app.target.includes('办公');
+    if (isOff) return officeHit('P2', `LISTENER,${app.name}:${inPort}`, app.target, `命中 P2 入口专道 :${inPort} (${app.name})。`);
+    return hit('P2', `LISTENER,${app.name}:${inPort}`, app.target, undefined, publicDns, `命中 P2 入口专道 :${inPort} (${app.name})。`);
+  }
+  if (isHpPort) return hit('P2', `LISTENER,homeport-${inPort}:${inPort}`, HOMEPORT_PROXY_NAME, undefined, homeportDns, `命中 P2 Homeport 住宅专口 :${inPort}。`);
+  return null;
+}
+
 export function simulateTraffic(rulesCfg, facts, query = {}) {
   const target = extractSimulateTarget(query.target || query.domain || query.ip || '');
   const processName = String(query.process || '').trim();
@@ -1028,10 +1388,75 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
     ? collectHomeportDomains(hp).filter((d) => !officeDomains.some((od) => matchDomainSuffix(d, od)))
     : [];
   const sniffSkipped = isDomain && ([...(rulesCfg.sniffer?.skip_domains || []), ...NCSI_DOMAINS].some((d) => matchDomainSuffix(target, d)));
-  const hit = (layer, matchedRule, outboundGroup, effectiveInterface, dnsUpstream, explanation, skip = sniffSkipped) => ({ layer, matchedRule, outboundGroup, effectiveInterface, dnsUpstream, sniffSkipped: skip, explanation, normalizedTarget: target, officeDegraded });
+  const hit = (layer, matchedRule, outboundGroup, effectiveInterface = facts.publicIf, dnsUpstream = publicDns, explanation = '', skip = sniffSkipped) => ({ layer, matchedRule, outboundGroup, effectiveInterface, dnsUpstream, sniffSkipped: skip, explanation, normalizedTarget: target, officeDegraded });
   const officeHit = (layer, matchedRule, group, explanation) => (officeDegraded
     ? hit(layer, matchedRule, 'REJECT', 'none', 'rcode://refused', `${explanation} 办公网卡离线，已 fail-closed 拒绝。`)
     : hit(layer, matchedRule, group, facts.officeIf, officeDns, explanation));
+
+  const sharedListenerHit = matchSharedListenerRule({
+    rulesCfg, inPort, target, isDomain, isIp, publicDns, proxyDns, homeportDns, hit, officeHit,
+    includeHomeport: rulesCfg.routing_mode !== 'direct' && rulesCfg.routing_mode !== 'global',
+  });
+  if (sharedListenerHit) return sharedListenerHit;
+
+  if (rulesCfg.routing_mode === 'global') {
+    const excluded = collectExcludedProxyServers(rulesCfg, query.providerServers || rulesCfg._providerServers || []);
+    const globalDns = `${rulesCfg.dns.proxy_nameservers[0]}#${GLOBAL_PROXY_GROUP}`;
+    if (isLoopbackTarget(target, isDomain, isIp)) return hit('PROTECT', 'LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, '全局模式防环回：本机回环直通。');
+    if (!inPort && rulesCfg.takeover_mode === 'tun' && isIp) {
+      const cidr = (rulesCfg.tun?.route_exclude_address || []).find((c) => matchIpv4Cidr(target, c));
+      if (cidr) {
+        const isOff = cidr.startsWith('10.') || cidr.startsWith('172.16.');
+        if (isOff) {
+          if (officeDegraded) return hit('P1', `TUN-EXCLUDE,${cidr}`, 'REJECT', 'none', 'rcode://refused', `命中 P1 TUN route-exclude-address (${cidr})；办公网卡离线，已 fail-closed 拒绝。`);
+          return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏢 办公内网', facts.officeIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
+        }
+        return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏠 本地局域网', facts.publicIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
+      }
+    }
+    if (isIp && (matchIpv4Cidr(target, '192.168.0.0/16') || matchIpv4Cidr(target, '100.64.0.0/10'))) return hit('PROTECT', 'IP-CIDR,LAN/CGNAT,🏠 本地局域网,no-resolve', '🏠 本地局域网', facts.publicIf, publicDns, '全局模式保护：私网/CGNAT 直通。');
+    if (isIp && (matchIpv4Cidr(target, '10.0.0.0/8') || matchIpv4Cidr(target, '172.16.0.0/12'))) return officeHit('PROTECT', 'IP-CIDR,10.0.0.0/8|172.16.0.0/12,🏢 办公内网,no-resolve', '🏢 办公内网', '全局模式保护：办公私网直通。');
+    if (isDomain && NCSI_DOMAINS.some((d) => matchDomainSuffix(target, d))) return hit('PROTECT', `DOMAIN-SUFFIX,${target},🌐 互联网直连`, '🌐 互联网直连', facts.publicIf, publicDns, '全局模式保护：NCSI 网络探测直连。', true);
+    if ((isIp && excluded.ips.includes(target)) || (isDomain && excluded.domains.some((d) => matchDomainSuffix(target, d)))) {
+      return hit('PROTECT', `PROXY-SERVER-BYPASS,${target},🌐 互联网直连`, '🌐 互联网直连', facts.publicIf, publicDns, '全局模式防环回：代理服务器自身地址直连排除。');
+    }
+    const customOffGlobal = (rulesCfg.custom?.office || []).find((e) => (isIp ? matchIpv4Cidr(target, e) : matchDomainSuffix(target, e)));
+    if (customOffGlobal) return officeHit('PROTECT', `${isIp ? 'IP-CIDR' : 'DOMAIN-SUFFIX'},${customOffGlobal},🏢 办公内网`, '🏢 办公内网', `全局模式保护：命中 custom.office (${customOffGlobal})。`);
+    const offDomGlobal = isDomain ? officeDomains.find((d) => matchDomainSuffix(target, d)) : null;
+    if (offDomGlobal) return officeHit('PROTECT', `DOMAIN-SUFFIX,${offDomGlobal},🏢 办公内网`, '🏢 办公内网', '全局模式保护：海信/飞书企业域。');
+    if (rulesCfg.block_quic_on_proxy && protocol === 'udp' && dstPort === 443) return hit('PROTECT', 'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT', 'REJECT', 'none', globalDns, '全局模式拦截 QUIC (UDP 443)。');
+    const udpInfo = resolveUdpPolicy(rulesCfg, query.kernelProxies || {}, query.udpSupported);
+    if (protocol === 'udp' && udpInfo.udpPolicy === 'reject_no_leak') {
+      return { ...hit('PROTECT', 'NETWORK,UDP,REJECT', 'REJECT', 'none', globalDns, udpInfo.reason), udpPolicy: udpInfo.udpPolicy };
+    }
+    const selectedGlobal = rulesCfg.global_proxy || GLOBAL_PROXY_GROUP;
+    return { ...hit('GLOBAL', `MATCH,${GLOBAL_PROXY_GROUP}`, selectedGlobal, facts.publicIf, globalDns, `全局指定代理模式：全部公网流量收敛至 ${selectedGlobal}。`), globalProxyGroup: GLOBAL_PROXY_GROUP, udpPolicy: udpInfo.udpPolicy };
+  }
+
+  if (rulesCfg.routing_mode === 'direct') {
+    if (isLoopbackTarget(target, isDomain, isIp)) return hit('P1', 'LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, '直连模式：本机回环直通。');
+    if (!inPort && rulesCfg.takeover_mode === 'tun' && isIp) {
+      const cidr = (rulesCfg.tun?.route_exclude_address || []).find((c) => matchIpv4Cidr(target, c));
+      if (cidr) {
+        const isOff = cidr.startsWith('10.') || cidr.startsWith('172.16.');
+        if (isOff) {
+          if (officeDegraded) return hit('P1', `TUN-EXCLUDE,${cidr}`, 'REJECT', 'none', 'rcode://refused', `命中 P1 TUN route-exclude-address (${cidr})；办公网卡离线，已 fail-closed 拒绝。`);
+          return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏢 办公内网', facts.officeIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
+        }
+        return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏠 本地局域网', facts.publicIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
+      }
+    }
+    if (isIp && (matchIpv4Cidr(target, '192.168.0.0/16') || matchIpv4Cidr(target, '100.64.0.0/10'))) return hit('P1', 'IP-CIDR,LAN/CGNAT,🏠 本地局域网,no-resolve', '🏠 本地局域网', facts.publicIf, publicDns, '直连模式：私网/CGNAT 直通。');
+    if (isIp && (matchIpv4Cidr(target, '10.0.0.0/8') || matchIpv4Cidr(target, '172.16.0.0/12'))) return officeHit('P5', 'IP-CIDR,10.0.0.0/8|172.16.0.0/12,🏢 办公内网,no-resolve', '🏢 办公内网', '直连模式：企业办公私网直通。');
+    if (isDomain && NCSI_DOMAINS.some((d) => matchDomainSuffix(target, d))) return hit('P4', `DOMAIN-SUFFIX,${target},🌐 互联网直连`, '🌐 互联网直连', facts.publicIf, publicDns, '直连模式：微软 NCSI 探测白名单。', true);
+    const customOffDir = (rulesCfg.custom?.office || []).find((e) => (isIp ? matchIpv4Cidr(target, e) : matchDomainSuffix(target, e)));
+    if (customOffDir) return officeHit('P4', `${isIp ? 'IP-CIDR' : 'DOMAIN-SUFFIX'},${customOffDir},🏢 办公内网`, '🏢 办公内网', `直连模式：命中 custom.office (${customOffDir})。`);
+    const customDir = (rulesCfg.custom?.direct || []).find((e) => (isIp ? matchIpv4Cidr(target, e) : matchDomainSuffix(target, e)));
+    if (customDir) return hit('P4', `${isIp ? 'IP-CIDR' : 'DOMAIN-SUFFIX'},${customDir},🌐 互联网直连`, '🌐 互联网直连', facts.publicIf, publicDns, `直连模式：命中 custom.direct (${customDir})。`);
+    const offDomDir = isDomain ? officeDomains.find((d) => matchDomainSuffix(target, d)) : null;
+    if (offDomDir) return officeHit('P5', `DOMAIN-SUFFIX,${offDomDir},🏢 办公内网`, '🏢 办公内网', '直连模式：海信/飞书企业域走办公内网。');
+    return hit('DIRECT', 'MATCH,🌐 互联网直连', '🌐 互联网直连', facts.publicIf, publicDns, '直连模式：全部公网流量直接出站，不经过代理。');
+  }
 
   if (!inPort && rulesCfg.takeover_mode === 'tun' && isIp) {
     const cidr = (rulesCfg.tun?.route_exclude_address || []).find((c) => matchIpv4Cidr(target, c));
@@ -1042,26 +1467,6 @@ export function simulateTraffic(rulesCfg, facts, query = {}) {
         return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏢 办公内网', facts.officeIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
       }
       return hit('P1', `TUN-EXCLUDE,${cidr}`, '🏠 本地局域网', facts.publicIf, publicDns, `命中 P1 TUN route-exclude-address (${cidr})。`);
-    }
-  }
-  if (inPort) {
-    const isHpPort = Boolean(hp?.enabled && hp.local_port && Number(hp.local_port) === inPort);
-    const chained = (rulesCfg.chained_listeners || []).find((c) => c?.enabled && Number(c.port) === inPort);
-    const app = inPort === 17820 ? null : (rulesCfg.app_listeners || []).find((a) => Number(a.port) === inPort);
-    if (inPort === 17820 || app || isHpPort || chained) {
-      if (isLoopbackTarget(target, isDomain, isIp)) return hit('P2', 'SUB-RULE,LOCALHOST/127.0.0.0/8,🔁 本机回环', '🔁 本机回环', 'lo', publicDns, `命中 P2 入口专道 :${inPort} 回环规则。`);
-      if (chained) {
-        const blk = isDomain ? (chained.block_domains || []).find((d) => matchDomainSuffix(target, d)) : null;
-        if (blk) return hit('P2', `SUB-RULE,DOMAIN-SUFFIX,${blk},REJECT`, 'REJECT', 'none', publicDns, `命中 P2 链式专口 :${inPort} (${chained.name}) 更新流量拦截规则。`);
-        return hit('P2', `LISTENER,${chained.name}:${inPort}`, chained.proxy_name, facts.publicIf, proxyDns, `命中 P2 链式专口 :${inPort} (${chained.name})。`);
-      }
-      if (inPort === 17820) return officeHit('P2', `LISTENER,office-mixed:${inPort}`, '🏢 办公出口', `命中 P2 入口专道 :${inPort} (office-mixed)。`);
-      if (app) {
-        const isOff = app.target.includes('办公');
-        if (isOff) return officeHit('P2', `LISTENER,${app.name}:${inPort}`, app.target, `命中 P2 入口专道 :${inPort} (${app.name})。`);
-        return hit('P2', `LISTENER,${app.name}:${inPort}`, app.target, facts.publicIf, publicDns, `命中 P2 入口专道 :${inPort} (${app.name})。`);
-      }
-      return hit('P2', `LISTENER,homeport-${inPort}:${inPort}`, HOMEPORT_PROXY_NAME, facts.publicIf, homeportDns, `命中 P2 Homeport 住宅专口 :${inPort}。`);
     }
   }
   if (processName) {
@@ -1101,13 +1506,22 @@ export async function generateConfig(opts) {
   }
   const { proxyProviders, providerErrors } = resolveProviders(opts, facts, rulesCfg, defaults, configBaseDir);
   const hasProviders = Object.keys(proxyProviders).length > 0;
+  const providerMeta = collectLocalProviderMeta(proxyProviders, configBaseDir);
   const resolvedHomeport = resolveHomeportWithCred(rulesCfg.homeport, defaults);
   const resolvedChained = resolveChainedListenersSecrets(rulesCfg.chained_listeners, defaults, configBaseDir);
+  const effectiveRulesForExclude = { ...rulesCfg, homeport: resolvedHomeport, chained_listeners: resolvedChained };
+  const excludedServers = collectExcludedProxyServers(effectiveRulesForExclude, [...(opts.providerServers || []), ...providerMeta.servers]);
+
+  if (rulesCfg.routing_mode === 'global') {
+    validateGlobalProxyTarget(rulesCfg.global_proxy, null);
+  }
+
+  const udpInfo = resolveUdpPolicy(rulesCfg, opts.kernelProxies || {}, opts.udpSupported);
   const ing = buildIngressSection(opts, rulesCfg);
-  const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen, configBaseDir);
+  const rd = buildRulesAndDnsSection(opts, facts, rulesCfg, hasProviders, ing.dnsListen, configBaseDir, excludedServers, udpInfo);
   const eg = buildEgressSection(facts, rulesCfg, proxyProviders, resolvedHomeport, resolvedChained);
 
-  const hasProcessRules = (rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0;
+  const hasProcessRules = rulesCfg.routing_mode === 'rule' && ((rulesCfg.bypass_processes?.length || 0) > 0 || (rulesCfg.office_processes?.length || 0) > 0);
   const effectiveUiDir = toPortableConfigPath(opts.uiDir, configBaseDir, { prefixDot: false });
   const cfg = {
     'mixed-port': ing.mixedPort, 'allow-lan': ing.allowLan, 'bind-address': rulesCfg.listen_host || (ing.allowLan ? '*' : '127.0.0.1'),
@@ -1136,7 +1550,14 @@ export async function generateConfig(opts) {
   const header = `# HiNetManager v5.0 (GPL-3.0) - 双引擎(${rulesCfg.engine}) + 原生 Providers + P1–P6 分流 + Homeport + 防 DNS 泄漏\n# engine=${rulesCfg.engine} platform=${opts.platform} takeover_mode=${rulesCfg.takeover_mode} profile_mode=${rulesCfg.profile_mode} office_if=${facts.officeIf} public_if=${facts.publicIf} degradedSingleNic=${facts.degradedSingleNic}\n`;
   const yamlText = `${header}${YAML.stringify(cfg, { lineWidth: 0 })}`;
   const summary = {
-    ok: true, out: opts.out || null, engine: rulesCfg.engine, platform: opts.platform, takeoverMode: rulesCfg.takeover_mode, profileMode: rulesCfg.profile_mode,
+    ok: true, out: opts.out || null, engine: rulesCfg.engine, platform: opts.platform,
+    routingMode: rulesCfg.routing_mode || 'rule',
+    globalProxy: rulesCfg.routing_mode === 'global' ? (rulesCfg.global_proxy || '') : null,
+    globalStrict: rulesCfg.global_strict !== false,
+    udpPolicy: udpInfo.udpPolicy,
+    udpSupported: udpInfo.udpSupported,
+    excludedProxyServerCount: excludedServers.all.length,
+    takeoverMode: rulesCfg.takeover_mode, profileMode: rulesCfg.profile_mode,
     officeIf: facts.officeIf, publicIf: facts.publicIf, degradedSingleNic: Boolean(facts.degradedSingleNic), officeFailClosed: Boolean(facts.degradedSingleNic),
     controller: cfg['external-controller'], mixedPort: cfg['mixed-port'], officePort: cfg.listeners?.[0]?.port || opts.portOffice,
     portOffset: Number(opts.portOffset) || 0, forceDisableTun: Boolean(opts.forceDisableTun), uiDir: opts.uiDir, tunEnabled: Boolean(cfg.tun?.enable),

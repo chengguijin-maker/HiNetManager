@@ -18,6 +18,16 @@
     --text-primary: #181c24;
     --text-secondary: #545d6e;
     --text-muted: #7c8698;
+    --topo-canvas-bg: #f6f8fc;
+    --topo-grid-dot: rgba(79, 107, 237, 0.15);
+    --topo-ambient-1: rgba(79, 107, 237, 0.08);
+    --topo-ambient-2: rgba(139, 92, 246, 0.06);
+    --topo-node-bg: rgba(255, 255, 255, 0.94);
+    --topo-node-border: rgba(15, 23, 42, 0.075);
+    --topo-node-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px -6px rgba(15, 23, 42, 0.08);
+    --topo-node-glow: 0 0 0 1px rgba(79, 107, 237, 0.32), 0 8px 24px -6px rgba(79, 107, 237, 0.22);
+    --topo-proxy-a: #4f6bed;
+    --topo-proxy-b: #8b5cf6;
   }
 
   .dark {
@@ -35,6 +45,16 @@
     --text-primary: #eceff5;
     --text-secondary: #a8b2c4;
     --text-muted: #758096;
+    --topo-canvas-bg: #0c1018;
+    --topo-grid-dot: rgba(148, 163, 184, 0.16);
+    --topo-ambient-1: rgba(96, 165, 250, 0.11);
+    --topo-ambient-2: rgba(167, 139, 250, 0.09);
+    --topo-node-bg: rgba(20, 25, 37, 0.92);
+    --topo-node-border: rgba(255, 255, 255, 0.08);
+    --topo-node-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 22px -8px rgba(0, 0, 0, 0.65);
+    --topo-node-glow: 0 0 0 1px rgba(141, 162, 251, 0.45), 0 0 22px -4px rgba(129, 140, 248, 0.34);
+    --topo-proxy-a: #60a5fa;
+    --topo-proxy-b: #a78bfa;
   }
 
   html,
@@ -219,6 +239,78 @@
 
   .tabular {
     font-variant-numeric: tabular-nums;
+  }
+
+  .topo-canvas {
+    background-color: var(--topo-canvas-bg);
+    background-image:
+      radial-gradient(600px circle at 12% 18%, var(--topo-ambient-1), transparent 62%),
+      radial-gradient(560px circle at 88% 80%, var(--topo-ambient-2), transparent 60%),
+      radial-gradient(circle, var(--topo-grid-dot) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 20px 20px;
+  }
+
+  .topo-node-card {
+    background-color: var(--topo-node-bg);
+    border: 1px solid var(--topo-node-border);
+    box-shadow: var(--topo-node-shadow);
+    backdrop-filter: blur(8px);
+  }
+
+  .topo-node-card-glow {
+    box-shadow: var(--topo-node-glow);
+  }
+
+  .topo-edge-flow {
+    stroke-dasharray: 6 20;
+    animation: topoStream 1.8s linear infinite;
+  }
+
+  .topo-edge-flow-fast {
+    stroke-dasharray: 8 16;
+    animation: topoStream 0.9s linear infinite;
+  }
+
+  .topo-pulse-ring {
+    animation: topoPulseRing 2.2s ease-out infinite;
+  }
+
+  .topo-edge-down-pulse {
+    stroke-dasharray: 5 5;
+    animation: topoStream 1.4s linear infinite;
+  }
+}
+
+@keyframes topoStream {
+  from {
+    stroke-dashoffset: 26;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes topoPulseRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-edge-flow,
+  .topo-edge-flow-fast,
+  .topo-pulse-ring,
+  .topo-edge-down-pulse {
+    animation: none;
   }
 }
 

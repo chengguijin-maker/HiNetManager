@@ -25,17 +25,26 @@ import type {
   HinetSchema,
   NavViewId,
   OverviewData,
+  RoutingMode,
+  RoutingModeProtection,
+  RoutingModeResponse,
+  RoutingModeTarget,
   SnapshotItem,
   ToastMessage,
+  TopologyNode,
+  TopologyResponse,
 } from './types/hinet';
 import { ApiError, hinetApi, normalizeConfig } from './lib/api';
 import { computeConfigDiff } from './lib/diff';
+import { buildFallbackTopology } from './lib/topology';
 import { useTheme } from './hooks/useTheme';
 import { useKernelStreams } from './hooks/useKernelStreams';
 import { ToastContainer } from './components/ui/ToastContainer';
 import { CommandPalette } from './components/ui/CommandPalette';
 import { ApplyDrawer } from './components/ui/ApplyDrawer';
 import { OnboardingWizard } from './components/ui/OnboardingWizard';
+import { NodeHistoryDrawer } from './components/topology/NodeHistoryDrawer';
+import { MonitorConfigModal } from './components/topology/MonitorConfigModal';
 import { DashboardView } from './views/DashboardView';
 import { ProxiesView } from './views/ProxiesView';
 import { HomeportView } from './views/HomeportView';
@@ -74,6 +83,17 @@ export function App() {
   const [applyOpen, setApplyOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [topologyData, setTopologyData] = useState<TopologyResponse | null>(null);
+  const [topologyView, setTopologyView] = useState<'logical' | 'physical'>('logical');
+  const [topologyLoading, setTopologyLoading] = useState(false);
+  const [probingAll, setProbingAll] = useState(false);
+  const [routingModeBusy, setRoutingModeBusy] = useState(false);
+  const [routingTargets, setRoutingTargets] = useState<RoutingModeTarget[]>([]);
+  const [routingProtection, setRoutingProtection] = useState<RoutingModeProtection | undefined>(undefined);
+  const [routingMeta, setRoutingMeta] = useState<Partial<RoutingModeResponse>>({});
+  const [observabilityRefreshToken, setObservabilityRefreshToken] = useState(0);
+  const [historyNode, setHistoryNode] = useState<TopologyNode | null>(null);
+  const [monitorModalOpen, setMonitorModalOpen] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState<{ hash: string; builtAt: string | null } | null>(null);
   const initialBuildHashRef = useRef<string | null>(null);
 
@@ -118,6 +138,34 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const loadTopologyAndRouting = useCallback(async (viewOverride?: 'logical' | 'physical') => {
+    const view = viewOverride || topologyView;
+    setTopologyLoading(true);
+    try {
+      const [topoRes, rmRes] = await Promise.allSettled([
+        hinetApi.getTopology(view),
+        hinetApi.getRoutingMode(),
+      ]);
+      if (topoRes.status === 'fulfilled' && topoRes.value?.nodes?.length) {
+        setTopologyData(topoRes.value);
+      }
+      if (rmRes.status === 'fulfilled' && rmRes.value?.ok) {
+        setRoutingTargets(rmRes.value.availableTargets || []);
+        setRoutingProtection(rmRes.value.protection);
+        setRoutingMeta({
+          consistency: rmRes.value.consistency,
+          udpPolicy: rmRes.value.udpPolicy,
+          udpSupported: rmRes.value.udpSupported,
+          udpReason: rmRes.value.udpReason,
+          exceptions: rmRes.value.exceptions,
+          dnsPolicy: rmRes.value.dnsPolicy,
+        });
+      }
+    } finally {
+      setTopologyLoading(false);
+    }
+  }, [topologyView]);
+
   const loadAll = useCallback(
     async ({ fetchDoctor = true, preserveDraft = false } = {}) => {
       try {
@@ -141,9 +189,13 @@ export function App() {
         const nextCfg = normalizeConfig({
           ...cfgRes.config,
           engine: cfgRes.config.engine || ovRes.engine || ovRes.status?.engine || 'mihomo',
+          routing_mode: cfgRes.config.routing_mode || ovRes.routing_mode || 'rule',
+          global_proxy: cfgRes.config.global_proxy || ovRes.global_proxy || '',
         });
         setSavedConfig(nextCfg);
         setDraftConfig((prev) => (preserveDraft && prev ? prev : structuredClone(nextCfg)));
+
+        void loadTopologyAndRouting();
 
         if (fetchDoctor) {
           hinetApi
@@ -162,7 +214,7 @@ export function App() {
         pushToast('err', '加载控制台数据失败', e instanceof Error ? e.message : String(e));
       }
     },
-    [pushToast, schema]
+    [loadTopologyAndRouting, pushToast, schema]
   );
 
   useEffect(() => {
@@ -227,6 +279,111 @@ export function App() {
     },
     [patchDraftConfig, pushToast]
   );
+
+  const handleApplyRoutingMode = useCallback(
+    async (mode: RoutingMode, globalProxy?: string, globalStrict?: boolean) => {
+      setRoutingModeBusy(true);
+      try {
+        const res = await hinetApi.setRoutingMode({
+          routing_mode: mode,
+          ...(mode === 'global'
+            ? { global_proxy: globalProxy || '', global_strict: globalStrict !== false }
+            : {}),
+        });
+        setSavedConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                routing_mode: res.routing_mode || mode,
+                global_proxy: res.global_proxy ?? (mode === 'global' ? globalProxy || '' : ''),
+                global_strict: res.global_strict ?? (globalStrict !== false),
+              }
+            : prev
+        );
+        setDraftConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                routing_mode: res.routing_mode || mode,
+                global_proxy: res.global_proxy ?? (mode === 'global' ? globalProxy || '' : ''),
+                global_strict: res.global_strict ?? (globalStrict !== false),
+              }
+            : prev
+        );
+        if (res.availableTargets?.length) setRoutingTargets(res.availableTargets);
+        if (res.protection) setRoutingProtection(res.protection);
+        setRoutingMeta({
+          consistency: res.consistency,
+          udpPolicy: res.udpPolicy,
+          udpSupported: res.udpSupported,
+          udpReason: res.udpReason,
+          exceptions: res.exceptions,
+          dnsPolicy: res.dnsPolicy,
+        });
+        setObservabilityRefreshToken((n) => n + 1);
+        pushToast(
+          res.globalProxyLockWarning || res.consistency?.ok === false ? 'warn' : 'ok',
+          mode === 'global'
+            ? `已切换为全局指定代理：${globalProxy || res.global_proxy}`
+            : mode === 'direct'
+              ? '已切换为直连模式'
+              : '已切换为规则分流模式',
+          res.globalProxyLockWarning ||
+            res.consistency?.message ||
+            (res.snapshotId ? `快照 ${res.snapshotId}` : '防环回与管理面保护已生效')
+        );
+        await loadAll({ fetchDoctor: false, preserveDraft: true });
+      } finally {
+        setRoutingModeBusy(false);
+      }
+    },
+    [loadAll, pushToast]
+  );
+
+  const handleProbeAll = useCallback(async () => {
+    setProbingAll(true);
+    try {
+      await hinetApi.triggerMonitorProbe({ layer: 'all', includeWarm: true });
+      pushToast('ok', '已完成真实协议与轻量探测', '拓扑指标与历史趋势已刷新');
+      setObservabilityRefreshToken((n) => n + 1);
+      await loadTopologyAndRouting();
+    } catch (e) {
+      pushToast('err', '立即实测失败', e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingAll(false);
+    }
+  }, [loadTopologyAndRouting, pushToast]);
+
+  const effectiveTopology = useMemo<TopologyResponse>(() => {
+    if (topologyData && topologyData.nodes?.length > 0) return topologyData;
+    const baseCfg = draftConfig || normalizeConfig({});
+    return buildFallbackTopology(baseCfg, overview, adapters, degradedSingleNic);
+  }, [topologyData, draftConfig, overview, adapters, degradedSingleNic]);
+
+  const effectiveRoutingTargets = useMemo<RoutingModeTarget[]>(() => {
+    if (routingTargets.length > 0) return routingTargets;
+    const out: RoutingModeTarget[] = [];
+    const seen = new Set<string>();
+    for (const [name, entry] of Object.entries(overview?.kernel?.proxies || {})) {
+      if (
+        name === 'GLOBAL' ||
+        name === 'DIRECT' ||
+        name === 'REJECT' ||
+        name === '🔁 本机回环' ||
+        name === '🎯 全局出口' ||
+        seen.has(name)
+      ) {
+        continue;
+      }
+      seen.add(name);
+      out.push({
+        name,
+        kind: Array.isArray(entry?.all) && entry.all.length > 0 ? 'group' : 'node',
+        type: entry?.type,
+      });
+    }
+    return out;
+  }, [routingTargets, overview]);
 
   const running = Boolean(overview?.status?.running);
   const currentEngine: EngineType = draftConfig?.engine || overview?.engine || 'mihomo';
@@ -397,8 +554,8 @@ export function App() {
         </header>
 
         {/* 主视图滚动容器 */}
-        <main className="flex-1 overflow-y-auto p-5 sm:p-7">
-          <div className="max-w-6xl mx-auto">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="max-w-[1400px] mx-auto">
             {!draftConfig ? (
               <div className="tonal-card p-12 text-center text-sm text-[var(--text-muted)]">
                 正在连接本地控制面...
@@ -416,9 +573,34 @@ export function App() {
                     latestRate={latestRate}
                     logs={logs}
                     wsStatus={wsStatus}
+                    topology={effectiveTopology}
+                    topologyView={topologyView}
+                    topologyIsFallback={!topologyData || !topologyData.nodes?.length}
+                    topologyLoading={topologyLoading}
+                    probingAll={probingAll}
+                    routingModeBusy={routingModeBusy}
+                    routingTargets={effectiveRoutingTargets}
+                    routingProtection={routingProtection}
+                    consistency={routingMeta.consistency}
+                    udpPolicy={routingMeta.udpPolicy}
+                    udpSupported={routingMeta.udpSupported}
+                    udpReason={routingMeta.udpReason}
+                    exceptions={routingMeta.exceptions}
+                    dnsPolicy={routingMeta.dnsPolicy}
+                    observabilityRefreshToken={observabilityRefreshToken}
                     onPatchConfig={patchDraftConfig}
+                    onApplyRoutingMode={handleApplyRoutingMode}
+                    onTopologyViewChange={(view) => {
+                      setTopologyView(view);
+                      void loadTopologyAndRouting(view);
+                    }}
+                    onRefreshTopology={() => void loadTopologyAndRouting()}
+                    onProbeAll={() => void handleProbeAll()}
+                    onOpenMonitorConfig={() => setMonitorModalOpen(true)}
+                    onSelectTopologyNode={(node) => setHistoryNode(node)}
                     onNavigate={setActiveView}
                     onOpenWizard={() => setWizardOpen(true)}
+                    onToast={pushToast}
                   />
                 )}
                 {activeView === 'proxies' && (
@@ -451,6 +633,19 @@ export function App() {
                       } catch (e) {
                         pushToast('err', `节点 ${name} 测速失败`, e instanceof Error ? e.message : String(e));
                       }
+                    }}
+                    onInspectNode={(nodeName, subtitle) => {
+                      setHistoryNode({
+                        id: nodeName,
+                        label: nodeName,
+                        subtitle,
+                        layer: 3,
+                        kind: 'node',
+                        active: true,
+                        optional: true,
+                        status: 'unknown',
+                        probeTargetId: nodeName,
+                      });
                     }}
                     onRefreshOverview={() => loadAll({ fetchDoctor: false, preserveDraft: true })}
                   />
@@ -609,6 +804,18 @@ export function App() {
           />
         </>
       )}
+      <NodeHistoryDrawer
+        open={Boolean(historyNode)}
+        node={historyNode}
+        onClose={() => setHistoryNode(null)}
+        onToast={pushToast}
+      />
+      <MonitorConfigModal
+        open={monitorModalOpen}
+        onClose={() => setMonitorModalOpen(false)}
+        onSaved={() => void loadTopologyAndRouting()}
+        onToast={pushToast}
+      />
     </div>
   );
 }

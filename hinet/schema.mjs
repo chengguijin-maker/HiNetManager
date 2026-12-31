@@ -83,6 +83,25 @@ export const HINET_SCHEMA = {
       cons: ['高并发下载时用户态拷贝带来相对较高的 CPU 占用'],
     },
   ],
+  routingModes: [
+    {
+      id: 'direct',
+      label: '全局直连',
+      summary: '全部公网流量直接出站，不经过任何代理节点，保留内网与回环保护。',
+    },
+    {
+      id: 'rule',
+      label: '规则分流',
+      badge: '日常推荐',
+      recommended: true,
+      summary: '按 P1–P6 规则自动区分回环、办公内网、国内直连与海外代理。',
+    },
+    {
+      id: 'global',
+      label: '全局指定代理',
+      summary: '除回环、私网、办公内网与代理服务器自身地址外，全部公网流量走指定的单个节点或代理组。',
+    },
+  ],
   profileModes: [
     {
       id: 'company_direct',
@@ -153,5 +172,10 @@ export const HINET_SCHEMA = {
     'subscriptions.prefix': { label: '节点名称前缀', hint: '自动加在每条节点名称前的标识（如 [A] ），多订阅并行时用于区分来源。' },
     'subscriptions.filter': { label: '节点包含正则', hint: '仅保留名称匹配该正则的节点（如 香港|日本|新加坡），留空表示全部保留。' },
     'subscriptions.exclude_filter': { label: '节点排除正则', hint: '过滤掉名称匹配该正则的节点（如 剩余|到期|官网|重置），避免信息节点干扰测速。' },
+    routing_mode: { label: '路由模式', hint: '三态：全局直连 (direct) / 规则分流 (rule) / 全局指定代理 (global)。内核顶层始终保持 rule 以保障防环回保护。', recommended: 'rule' },
+    global_proxy: { label: '全局指定出口', hint: '全局指定代理模式下全部公网流量收敛到的节点或策略组名；自动排除回环、私网与代理服务器自身 IP/域名。' },
+    global_strict: { label: '严格模式（防 UDP 泄露直连）', hint: '开启后，当目标节点不支持 UDP 或无法确认 UDP 能力时，自动前置 NETWORK,UDP,REJECT 防止静默回落直连。', recommended: '开启 (true)' },
+    'monitor.lightIntervalSec': { label: '轻量探测周期', hint: 'TCP 握手 RTT 探测间隔（秒），建议 30 秒，低开销观察路由抖动。', recommended: '30', range: '10–300' },
+    'monitor.httpIntervalSec': { label: '真实 HTTP 探测周期', hint: '完整 HTTPS 冷/热请求拆解周期（秒），建议 120 秒，兼顾真实开销与避免限流。', recommended: '120', range: '30–900' },
   },
 };

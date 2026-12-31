@@ -34,6 +34,13 @@ export function computeConfigDiff(saved: HinetConfig | null, draft: HinetConfig 
   cmp('核心模式', '内核引擎', saved.engine, draft.engine);
   cmp('核心模式', '接管模式', saved.takeover_mode, draft.takeover_mode);
   cmp('核心模式', '分流场景', saved.profile_mode, draft.profile_mode);
+  cmp('核心模式', '路由模式', saved.routing_mode, draft.routing_mode, (v) =>
+    v === 'direct' ? '直连' : v === 'global' ? '全局指定代理' : '规则分流'
+  );
+  cmp('核心模式', '全局指定出口', saved.global_proxy || '未指定', draft.global_proxy || '未指定');
+  cmp('核心模式', '全局严格防泄露 (UDP)', saved.global_strict !== false, draft.global_strict !== false, (v) =>
+    v ? '开启' : '关闭'
+  );
   cmp('双网卡', '办公网卡绑定', saved.office_if || '自动探测', draft.office_if || '自动探测');
   cmp('双网卡', '公网网卡绑定', saved.public_if || '自动探测', draft.public_if || '自动探测');
   cmp('入口性能', '局域网共享 (allow-lan)', saved.allow_lan, draft.allow_lan, (v) => (v ? '开启' : '关闭'));

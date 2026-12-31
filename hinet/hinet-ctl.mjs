@@ -31,7 +31,7 @@ async function main() {
   const args = process.argv.slice(2);
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
-    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config|set-mode|set-profile|simulate> [选项]');
+    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config|set-mode|set-profile|set-routing-mode|simulate> [选项]');
     return;
   }
   let foreground = false, noHub = false, force = false, offline = false;
@@ -133,6 +133,46 @@ async function main() {
         }
         const { summary } = await generateConfig({ ...genOpts, rulesFile, out: genOpts.out || rt.configFile });
         return { ok: true, action: sub, [fieldName]: targetVal, reloaded: false, summary };
+      } catch (err) {
+        if (err?.autoRolledBack === undefined && prevText) atomicWriteFileSync(rulesFile, prevText);
+        throw err;
+      }
+    }, { reason: `cli:${sub}` });
+  } else if (sub === 'set-routing-mode') {
+    const validModes = ['direct', 'rule', 'global'];
+    let targetMode = '';
+    let globalProxy = '';
+    const genPass = [];
+    for (let i = 0; i < pass.length; i += 1) {
+      const a = pass[i];
+      if (a === '--mode' && i + 1 < pass.length) targetMode = String(pass[++i]).trim();
+      else if ((a === '--proxy' || a === '--global-proxy') && i + 1 < pass.length) globalProxy = String(pass[++i]).trim();
+      else if (!a.startsWith('-') && !targetMode) targetMode = String(a).trim();
+      else genPass.push(a);
+    }
+    if (!validModes.includes(targetMode)) {
+      throw new Error(`无效 routing_mode: ${targetMode || '(空)'}（仅支持 ${validModes.join(' | ')}）`);
+    }
+    if (targetMode === 'global' && !globalProxy) {
+      throw new Error('set-routing-mode global 必须通过 --proxy <节点或策略组名> 指定出口');
+    }
+    const genOpts = parseGenArgs(genPass);
+    const rulesFile = genOpts.rulesFile || rt.rulesFile;
+    out = await withConfigLock(rt, async () => {
+      const readablePath = resolveRulesFile(rulesFile);
+      const prevText = readablePath && fs.existsSync(readablePath) ? fs.readFileSync(readablePath, 'utf8') : '';
+      const parsed = YAML.parse(prevText || '{}') || {};
+      parsed.routing_mode = targetMode;
+      if (targetMode === 'global' || globalProxy) parsed.global_proxy = globalProxy;
+      atomicWriteFileSync(rulesFile, YAML.stringify(parsed, { lineWidth: 0 }));
+      try {
+        const st = await cmdStatus(genPass, null, rt, effectiveHubPort);
+        if (st.apiReachable) {
+          const rel = await safeApplyAndReload({ ...genOpts, rulesFile }, explicitBin, `cli-${sub}`, { rt, previousRulesContent: prevText });
+          return { ok: true, action: sub, routing_mode: targetMode, global_proxy: parsed.global_proxy || '', ...rel };
+        }
+        const { summary } = await generateConfig({ ...genOpts, rulesFile, out: genOpts.out || rt.configFile });
+        return { ok: true, action: sub, routing_mode: targetMode, global_proxy: parsed.global_proxy || '', reloaded: false, summary };
       } catch (err) {
         if (err?.autoRolledBack === undefined && prevText) atomicWriteFileSync(rulesFile, prevText);
         throw err;

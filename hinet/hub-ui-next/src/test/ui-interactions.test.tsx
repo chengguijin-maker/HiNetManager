@@ -55,6 +55,8 @@ function createBaseConfig(engine: 'mihomo' | 'concord' = 'concord'): HinetConfig
     engine,
     takeover_mode: 'tun',
     profile_mode: 'company_direct',
+    routing_mode: 'rule',
+    global_proxy: '',
     office_if: '办公',
     public_if: 'NET',
     allow_lan: true,
@@ -483,8 +485,8 @@ describe('HiNetManager v5 现代 Web UI 全视图与全控件交互测试', () =
     render(<App />);
     await screen.findByText('流量主线与全局概览');
 
-    // 点击 3 步初始化向导
-    await user.click(screen.getByRole('button', { name: /3 步初始化向导/ }));
+    // 点击初始化向导
+    await user.click(screen.getByRole('button', { name: /初始化向导/ }));
     expect(screen.getByText('3 步快速初始化向导')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /下一步/ })); // -> 步骤 2 订阅
@@ -494,9 +496,9 @@ describe('HiNetManager v5 现代 Web UI 全视图与全控件交互测试', () =
     await user.type(pasteBox, 'socks5://u:p@198.51.100.77:1080');
     await user.click(screen.getByRole('button', { name: /完成并预览应用/ }));
 
-    // 向导完成后自动打开 ApplyDrawer 并显示语义 Diff
+    // 向导完成后自动打开 ApplyDrawer 并显示语义 Diff（同时拓扑图也实时反映新住宅节点）
     expect(await screen.findByText('预览变更并安全应用')).toBeInTheDocument();
-    expect(screen.getByText('198.51.100.77:1080')).toBeInTheDocument();
+    expect(screen.getAllByText('198.51.100.77:1080').length).toBeGreaterThanOrEqual(1);
   });
 
   it('UI-PROXY-01: 代理页多策略组渲染、地区过滤、测速与 Concord 下 Zashboard 501 提示', async () => {

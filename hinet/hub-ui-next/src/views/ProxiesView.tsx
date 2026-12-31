@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Activity,
   Check,
   ExternalLink,
   Info,
@@ -18,6 +19,7 @@ interface ProxiesViewProps {
   onSwitchProxy: (group: string, name: string) => Promise<void>;
   onTestGroupDelay: (group: string) => Promise<void>;
   onTestSingleDelay: (name: string) => Promise<void>;
+  onInspectNode?: (nodeName: string, subtitle?: string) => void;
   onRefreshOverview: () => Promise<void>;
 }
 
@@ -40,6 +42,7 @@ export function ProxiesView({
   onSwitchProxy,
   onTestGroupDelay,
   onTestSingleDelay,
+  onInspectNode,
   onRefreshOverview,
 }: ProxiesViewProps) {
   const proxiesMap = overview?.kernel?.proxies || {};
@@ -301,26 +304,42 @@ export function ProxiesView({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        title="单节点测速"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          setTestingNode(nodeName);
-                          try {
-                            await onTestSingleDelay(nodeName);
-                          } finally {
-                            setTestingNode(null);
-                          }
-                        }}
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-mono tabular hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer ${delayColor}`}
-                      >
-                        {testingNode === nodeName ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <span>{delay == null ? '-' : delay === 0 ? '超时' : `${delay}ms`}</span>
+                      <div className="shrink-0 flex items-center gap-0.5">
+                        {onInspectNode && (
+                          <button
+                            type="button"
+                            title="查看历史趋势与稳定性"
+                            aria-label={`查看 ${nodeName} 历史趋势`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInspectNode(nodeName, info?.type ? `${info.type} · ${activeGroupName}` : activeGroupName);
+                            }}
+                            className="rounded-full p-1 text-[var(--text-muted)] hover:text-[var(--primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          >
+                            <Activity className="h-3.5 w-3.5" />
+                          </button>
                         )}
-                      </button>
+                        <button
+                          type="button"
+                          title="单节点测速"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            setTestingNode(nodeName);
+                            try {
+                              await onTestSingleDelay(nodeName);
+                            } finally {
+                              setTestingNode(null);
+                            }
+                          }}
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-mono tabular hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer ${delayColor}`}
+                        >
+                          {testingNode === nodeName ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <span>{delay == null ? '-' : delay === 0 ? '超时' : `${delay}ms`}</span>
+                          )}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
