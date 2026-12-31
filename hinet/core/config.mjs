@@ -404,7 +404,7 @@ export function loadRulesFile(rulesPath) {
     },
     sniffer: {
       enable: parsed.sniffer?.enable !== false, force_dns_mapping: parsed.sniffer?.force_dns_mapping !== false, parse_pure_ip: parsed.sniffer?.parse_pure_ip !== false,
-      skip_domains: Array.isArray(parsed.sniffer?.skip_domains) ? parsed.sniffer.skip_domains.map(String) : ['Mijia Cloud', '+.hisense.com', '+.hisense.ad'],
+      skip_domains: Array.isArray(parsed.sniffer?.skip_domains) ? parsed.sniffer.skip_domains.map(String) : ['Mijia Cloud', '+.hisense.com', '+.hisense.ad', '+.hmct.com'],
     },
     tun: {
       enable: takeoverMode === 'tun', stack: String(parsed.tun?.stack || 'gvisor'), mtu: Number(parsed.tun?.mtu) || 1400, gso: Boolean(parsed.tun?.gso),

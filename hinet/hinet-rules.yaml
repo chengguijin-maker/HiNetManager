@@ -48,6 +48,7 @@ sniffer:
     - "Mijia Cloud"
     - "+.hisense.com"
     - "+.hisense.ad"
+    - "+.hmct.com"
     - "+.msftconnecttest.com"
     - "+.msftncsi.com"
 
