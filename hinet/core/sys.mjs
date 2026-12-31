@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -134,20 +135,93 @@ export function countExtraNonSandboxHinetProcs(procs) {
   return Math.max(0, nonSandbox.length - 1);
 }
 
-function buildWinBatchPs(officeIf, publicIf) {
-  const q = (s) => `'${String(s || '').replace(/'/g, "''")}'`;
-  return [
-    '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;',
-    '$l=@{};',
-    'Get-NetTCPConnection -State Listen -EA SilentlyContinue|ForEach-Object{$p=[int]$_.OwningProcess;if(-not $l.ContainsKey($p)){$l[$p]=@()};$l[$p]+=[int]$_.LocalPort};',
-    '$hm=@(Get-Process -Name "HiNetManager","concord","mihomo" -EA SilentlyContinue|ForEach-Object{$id=[int]$_.Id;[pscustomobject]@{pid=$id;name=[string]$_.ProcessName;listeningPorts=@($l[$id])}});',
-    '$hd=(Get-Process -Name "HiNetDesktop" -EA SilentlyContinue|Measure-Object).Count;',
-    '$ad=@{};$tunSt=$null;Get-NetAdapter -EA SilentlyContinue|ForEach-Object{$ad[$_.Name]=[string]$_.Status;if($_.Name -eq "Meta" -or $_.Name -match "^(tun\\d*|utun\\d*)$" -or ($null -eq $tunSt -and $_.InterfaceDescription -match "Wintun|WireGuard|Meta|Concord")){$tunSt=[string]$_.Status}};',
-    '$wh=@(Get-NetIPInterface -AddressFamily IPv4 -EA SilentlyContinue|Where-Object{$_.InterfaceAlias -notmatch "Meta|Wintun|Concord|Loopback|^tun\\d*$|^utun\\d*$" -and $_.WeakHostSend -eq "Enabled"}|Select-Object -ExpandProperty InterfaceAlias -Unique);',
-    '$lt=@();foreach($t in @("\\mihomo-party","\\v2rayN","\\WSL-AgentExp-KeepAlive")){if(Get-ScheduledTask -TaskName ($t -replace "^\\\\","") -EA SilentlyContinue){$lt+=$t}};',
-    '$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);',
-    `[pscustomobject]@{hinetManagerProcs=$hm;hinetDesktopCount=[int]$hd;adapters=[pscustomobject]@{office=$ad[${q(officeIf)}];public=$ad[${q(publicIf)}];metaTun=$tunSt};weakHostEnabledAdapters=$wh;legacyTasks=$lt;isAdmin=[bool]$adm}|ConvertTo-Json -Depth 4 -Compress`,
-  ].join(' ');
+const NET_ADAPTER_REG_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}';
+const TCPIP_IFACES_REG_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces';
+
+// Windows 命令行工具输出为控制台代码页（中文系统为 GBK），先严格 UTF-8 解码，失败再按 GBK 解码。
+function decodeWinCli(buf) {
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+  if (!bytes.length) return '';
+  if (typeof TextDecoder === 'function') {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch {}
+    try { return new TextDecoder('gbk').decode(bytes); } catch {}
+  }
+  return bytes.toString('latin1');
+}
+
+function execFileRaw(cmd, args, { timeout = 8000, maxBuffer = 8 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, { windowsHide: true, timeout, maxBuffer, encoding: 'buffer' }, (err, stdout) => {
+        resolve({ ok: !err, stdout: stdout || Buffer.alloc(0) });
+      });
+    } catch { resolve({ ok: false, stdout: Buffer.alloc(0) }); }
+  });
+}
+
+function parseTasklistCsv(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/^"([^"]+)","(\d+)"/);
+    if (!m) continue;
+    const pid = Number(m[2]);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    out.push({ name: m[1].replace(/\.exe$/i, ''), pid });
+  }
+  return out;
+}
+
+function parseNetstatListening(text) {
+  const byPid = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
+    if (!m) continue;
+    const port = Number(m[1]);
+    const pid = Number(m[2]);
+    if (!Number.isInteger(port) || !Number.isInteger(pid)) continue;
+    if (!byPid.has(pid)) byPid.set(pid, []);
+    byPid.get(pid).push(port);
+  }
+  return byPid;
+}
+
+function parseAdapterAliasesByGuid(text) {
+  const map = new Map();
+  let curGuid = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const h = line.match(/\\\{([0-9A-Fa-f-]{36})\}\\Connection\s*$/);
+    if (h) { curGuid = h[1].toLowerCase(); continue; }
+    if (!curGuid) continue;
+    const m = line.match(/^\s*Name\s+REG_SZ\s+(.+?)\s*$/);
+    if (m && m[1]) { map.set(curGuid, m[1]); curGuid = null; }
+  }
+  return map;
+}
+
+function parseWeakHostEnabledGuids(text) {
+  const set = new Set();
+  let curGuid = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const h = line.match(/\\Interfaces\\\{([0-9A-Fa-f-]{36})\}\s*$/);
+    if (h) { curGuid = h[1].toLowerCase(); continue; }
+    if (!curGuid) continue;
+    const m = line.match(/^\s*WeakHostSend\s+REG_DWORD\s+0x([0-9a-f]+)\s*$/i);
+    if (m && Number.parseInt(m[1], 16) === 1) set.add(curGuid);
+  }
+  return set;
+}
+
+function activeAdapterNames() {
+  return Object.entries(os.networkInterfaces() || {})
+    .filter(([, addrs]) => (addrs || []).some((a) => !a.internal))
+    .map(([name]) => name);
+}
+
+function parseHinetProcsFromTasklist(text, portMap) {
+  const hmNames = new Set(['hinetmanager', 'concord', 'mihomo']);
+  return parseTasklistCsv(text)
+    .filter((p) => hmNames.has(p.name.toLowerCase()))
+    .map((p) => ({ pid: p.pid, name: p.name, listeningPorts: portMap.get(p.pid) || [] }));
 }
 
 function parseWinBatchJson(raw) {
@@ -172,18 +246,55 @@ function parseWinBatchJson(raw) {
   } catch { return fallback; }
 }
 
+// 免 PowerShell 的 Windows 批量体检：注册表 + os.networkInterfaces + tasklist/netstat 轻量命令（毫秒～亚秒级）。
 export async function inspectWinBatchAsync({ officeIf = '办公', publicIf = 'NET' } = {}) {
   if (process.platform !== 'win32') {
     return parseWinBatchJson('{}');
   }
-  const res = await execFileAsync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs(officeIf, publicIf)], { timeout: 20000 });
-  return res.ok ? parseWinBatchJson(res.stdout) : parseWinBatchJson('{}');
+  const [procRes, netRes, aliasRes, tcpRes] = await Promise.all([
+    execFileRaw('tasklist.exe', ['/FO', 'CSV', '/NH']),
+    execFileRaw('netstat.exe', ['-ano', '-p', 'TCP']),
+    execFileRaw('reg.exe', ['query', NET_ADAPTER_REG_KEY, '/s', '/v', 'Name']),
+    execFileRaw('reg.exe', ['query', TCPIP_IFACES_REG_KEY, '/s']),
+  ]);
+  const procs = parseTasklistCsv(decodeWinCli(procRes.stdout));
+  const portMap = parseNetstatListening(decodeWinCli(netRes.stdout));
+  const aliases = parseAdapterAliasesByGuid(decodeWinCli(aliasRes.stdout));
+  const upNames = activeAdapterNames();
+  const upLower = new Set(upNames.map((n) => n.toLowerCase()));
+  const statusOf = (alias) => {
+    if (!alias) return null;
+    return upLower.has(String(alias).toLowerCase()) ? 'Up' : 'Down';
+  };
+  let metaTunAlias = null;
+  for (const alias of aliases.values()) {
+    if (/^Meta$/i.test(alias) || /^(tun\d*|utun\d*)$/i.test(alias)) { metaTunAlias = alias; break; }
+  }
+  const weakHostEnabledAdapters = [...parseWeakHostEnabledGuids(decodeWinCli(tcpRes.stdout))]
+    .map((g) => aliases.get(g))
+    .filter((a) => a && !/Meta|Wintun|Concord|Loopback|^tun\d*$|^utun\d*$/i.test(a));
+  const tasksDir = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'Tasks');
+  const legacyTasks = ['mihomo-party', 'v2rayN', 'WSL-AgentExp-KeepAlive']
+    .filter((t) => fs.existsSync(path.join(tasksDir, t)))
+    .map((t) => `\\${t}`);
+  const hinetDesktopCount = procs.filter((p) => p.name.toLowerCase() === 'hinetdesktop').length;
+  return parseWinBatchJson(JSON.stringify({
+    hinetManagerProcs: parseHinetProcsFromTasklist(decodeWinCli(procRes.stdout), portMap),
+    hinetDesktopCount,
+    adapters: { office: statusOf(officeIf), public: statusOf(publicIf), metaTun: statusOf(metaTunAlias) },
+    weakHostEnabledAdapters,
+    legacyTasks,
+    isAdmin: isWinAdmin(),
+  }));
 }
 
 export function listWinHiNetProcesses() {
   if (process.platform !== 'win32') return [];
-  const res = spawnSync('powershell', ['-NoProfile', '-InputFormat', 'None', '-Command', buildWinBatchPs('办公', 'NET')], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
-  return res.status === 0 ? parseWinBatchJson(res.stdout).hinetManagerProcs : [];
+  const t = spawnSync('tasklist.exe', ['/FO', 'CSV', '/NH'], { encoding: 'buffer', windowsHide: true, timeout: 6000 });
+  if (t.status !== 0) return [];
+  const n = spawnSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'buffer', windowsHide: true, timeout: 6000 });
+  const portMap = parseNetstatListening(decodeWinCli(n.status === 0 ? n.stdout : Buffer.alloc(0)));
+  return parseHinetProcsFromTasklist(decodeWinCli(t.stdout), portMap);
 }
 
 export function cleanupOrphanWinHiNetProcesses(keepPids = [], gsudoPath = resolveGsudoPath()) {

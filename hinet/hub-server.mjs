@@ -319,20 +319,33 @@ function runDoctorInWorker({ rt, portOffset = 0, skipSysProxy = false }) {
 }
 
 export function createDoctorCache(loader, ttlMs = 60000) {
-  let cachedValue = null, cachedAt = 0, durationMs = 0, inFlight = null;
-  async function get(fresh = false) {
-    const now = Date.now();
-    if (!fresh && cachedValue !== null && (now - cachedAt) < ttlMs) return cachedValue;
-    if (!fresh && inFlight) return inFlight;
+  let cachedValue = null, cachedAt = 0, durationMs = 0, inFlight = null, generation = 0;
+  function refresh() {
+    if (inFlight) return inFlight;
+    const gen = generation;
     const t0 = Date.now();
     const p = Promise.resolve().then(() => loader()).then((val) => {
-      cachedValue = val; cachedAt = Date.now(); durationMs = cachedAt - t0; return val;
+      if (gen === generation) {
+        cachedValue = val; cachedAt = Date.now(); durationMs = cachedAt - t0;
+      }
+      return val;
     }).finally(() => { if (inFlight === p) inFlight = null; });
     inFlight = p;
     return p;
   }
+  async function get(fresh = false) {
+    const now = Date.now();
+    if (!fresh && cachedValue !== null && (now - cachedAt) < ttlMs) return cachedValue;
+    // 已过期但已有旧值：立即返回旧值并在后台刷新（stale-while-revalidate），不阻塞面板请求。
+    if (!fresh && cachedValue !== null) {
+      if (!inFlight) refresh().catch(() => {});
+      return cachedValue;
+    }
+    if (inFlight) return inFlight;
+    return refresh();
+  }
   const peek = () => ({ doctor: cachedValue, updatedAt: cachedAt || null, durationMs, pending: Boolean(inFlight), cached: Boolean(cachedValue) });
-  const invalidate = () => { cachedValue = null; cachedAt = 0; durationMs = 0; };
+  const invalidate = () => { cachedValue = null; cachedAt = 0; durationMs = 0; generation += 1; inFlight = null; };
   return { get, peek, invalidate };
 }
 
@@ -453,6 +466,8 @@ async function listNetworkAdaptersInfo(genOpts) {
   };
 }
 
+let deviceCtxCredCache = { at: 0, rows: null };
+
 async function listCredentialsMetadata(rulesCfg, dataDir = null) {
   const byId = new Map();
   const upsert = (id, meta = {}) => {
@@ -475,29 +490,34 @@ async function listCredentialsMetadata(rulesCfg, dataDir = null) {
   if (rulesCfg?.homeport?.cred_id) {
     upsert(rulesCfg.homeport.cred_id, { label: `Homeport (${rulesCfg.homeport.cred_id})`, category: 'homeport', fields: ['username', 'password'] });
   }
-  // 可选只读枚举 device-ctx 元数据列表（绝不读取明文 secret）
+  // 可选只读枚举 device-ctx 元数据列表（绝不读取明文 secret）；子进程开销约 400ms，结果缓存 60s。
   const defaults = getDefaultPaths(dataDir);
   if (defaults.agentsRoot) {
     const bin = path.join(defaults.agentsRoot, 'skills', 'common', 'hi-runtime', 'bin', 'device-ctx.mjs');
     if (fs.existsSync(bin)) {
-      const res = await execFileAsync(process.execPath, [bin, 'cred-list', '--json'], { timeout: 3000 });
-      if (res.ok && res.stdout.trim()) {
-        try {
-          const parsed = JSON.parse(res.stdout.trim());
-          const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.credentials) ? parsed.credentials : (Array.isArray(parsed?.items) ? parsed.items : []));
-          for (const item of rows) {
-            if (!item || typeof item !== 'object') continue;
-            const cid = item.id || item.cred_id || item.name;
-            if (!cid) continue;
-            const fieldNames = Array.isArray(item.fields) ? item.fields.map(String) : [];
-            upsert(cid, {
-              label: item.label || item.description || cid,
-              category: item.category || item.type || 'device-ctx',
-              fields: fieldNames,
-              maskedHint: `device-ctx:${cid}`,
-            });
-          }
-        } catch {}
+      const nowMs = Date.now();
+      if (!deviceCtxCredCache.rows || (nowMs - deviceCtxCredCache.at) > 60000) {
+        const res = await execFileAsync(process.execPath, [bin, 'cred-list', '--json'], { timeout: 3000 });
+        let rows = [];
+        if (res.ok && res.stdout.trim()) {
+          try {
+            const parsed = JSON.parse(res.stdout.trim());
+            rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.credentials) ? parsed.credentials : (Array.isArray(parsed?.items) ? parsed.items : []));
+          } catch {}
+        }
+        deviceCtxCredCache = { at: nowMs, rows };
+      }
+      for (const item of deviceCtxCredCache.rows || []) {
+        if (!item || typeof item !== 'object') continue;
+        const cid = item.id || item.cred_id || item.name;
+        if (!cid) continue;
+        const fieldNames = Array.isArray(item.fields) ? item.fields.map(String) : [];
+        upsert(cid, {
+          label: item.label || item.description || cid,
+          category: item.category || item.type || 'device-ctx',
+          fields: fieldNames,
+          maskedHint: `device-ctx:${cid}`,
+        });
       }
     }
   }
@@ -1591,10 +1611,18 @@ export async function startHubServer({
   });
   const addr = server.address();
   console.log(`[hub] HiNet 全局中心 Web 控制台已监听 http://${host}:${addr.port}/`);
+  // 启动预热首屏热数据（网卡探测 / 内核 overview / doctor 体检），避免首个面板请求等待冷探测。
+  const warmupTimer = setTimeout(() => {
+    probeWindowsUpAdaptersAsync().catch(() => {});
+    overviewCache.get(false).catch(() => {});
+    doctorCache.get(false).catch(() => {});
+  }, 50);
+  warmupTimer.unref?.();
   return {
     server,
     port: addr.port,
     close: async () => {
+      clearTimeout(warmupTimer);
       monitorEngine.stop();
       await new Promise((r) => server.close(() => r()));
     },

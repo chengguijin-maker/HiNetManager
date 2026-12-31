@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -690,48 +690,75 @@ export function loadRulesFile(rulesPath) {
   };
 }
 
-const UP_ADAPTER_PS = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-NetAdapter -EA SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty Name";
-const ADAPTER_PROBE_TTL_MS = 10000;
-let adapterProbeCache = { at: 0, value: null };
+const NET_ADAPTER_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}';
+const ADAPTER_PROBE_TTL_MS = 60000;
+let adapterProbeCache = { at: 0, value: null, inFlight: null };
 
-function getWindowsPowershellExe() {
-  const psExe = process.platform === 'win32' ? 'powershell' : '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
-  if (process.platform !== 'win32' && !fs.existsSync(psExe)) return null;
-  return psExe;
+// reg.exe 输出按控制台代码页编码（中文 Windows 为 GBK），先严格按 UTF-8 解码，失败再按 GBK 解码。
+export function decodeWinCliBuffer(buf) {
+  if (!buf || !buf.length) return '';
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf), 'utf8');
+  if (typeof TextDecoder === 'function') {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch {}
+    try { return new TextDecoder('gbk').decode(bytes); } catch {}
+  }
+  return bytes.toString('latin1');
 }
 
-function parseUpAdapters(stdout, status) {
-  if (status !== 0) return null;
-  const names = String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  return names.length > 0 ? names : null;
+// 解析 reg query <Network\\{4D36E972-...}> /s /v Name 输出里的网卡别名（Connection\\Name）。
+export function parseAdapterAliasesFromRegistryOutput(raw) {
+  const out = [];
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*Name\s+REG_SZ\s+(.+?)\s*$/);
+    if (m && m[1]) out.push(m[1]);
+  }
+  return out;
 }
 
-function probeWindowsUpAdapters() {
-  const psExe = getWindowsPowershellExe();
-  if (!psExe) return null;
-  const res = spawnSync(psExe, ['-NoProfile', '-InputFormat', 'None', '-Command', UP_ADAPTER_PS], { encoding: 'utf8', windowsHide: true, timeout: 6000 });
-  return parseUpAdapters(res.stdout, res.status);
+// 读注册表拿网卡别名全集（无 PowerShell），与 os.networkInterfaces() 的活跃接口名取交集得到在线网卡。
+function probeWindowsUpAdaptersSyncRaw() {
+  if (process.platform !== 'win32') return null;
+  const active = Object.entries(os.networkInterfaces() || {})
+    .filter(([, addrs]) => (addrs || []).some((a) => !a.internal))
+    .map(([name]) => name);
+  let aliases = [];
+  try {
+    const res = spawnSync('reg.exe', ['query', NET_ADAPTER_KEY, '/s', '/v', 'Name'], { encoding: 'buffer', windowsHide: true, timeout: 3000 });
+    if (res.status === 0 && res.stdout) aliases = parseAdapterAliasesFromRegistryOutput(decodeWinCliBuffer(res.stdout));
+  } catch {}
+  if (aliases.length && active.length) {
+    const activeLower = new Set(active.map((n) => n.toLowerCase()));
+    const matched = aliases.filter((n) => activeLower.has(n.toLowerCase()));
+    if (matched.length) return matched;
+  }
+  return active.length ? active : null;
 }
 
-// 异步探测并缓存 Windows 在线网卡，避免 Hub 请求处理路径同步阻塞 powershell（最长 6 秒）。
+export function probeWindowsUpAdapters() {
+  const now = Date.now();
+  if (adapterProbeCache.value && (now - adapterProbeCache.at) < ADAPTER_PROBE_TTL_MS) return adapterProbeCache.value;
+  const value = probeWindowsUpAdaptersSyncRaw();
+  adapterProbeCache = { at: Date.now(), value: value ?? adapterProbeCache.value, inFlight: null };
+  return adapterProbeCache.value;
+}
+
+// 异步探测在线网卡：命中缓存直接返回；过期时若已有旧值则立即返回旧值并后台刷新（stale-while-revalidate），绝不让请求等外部进程。
 export async function probeWindowsUpAdaptersAsync() {
   const now = Date.now();
-  if (now - adapterProbeCache.at < ADAPTER_PROBE_TTL_MS) return adapterProbeCache.value;
-  const psExe = getWindowsPowershellExe();
-  if (!psExe) return null;
-  const value = await new Promise((resolve) => {
-    let finished = false;
-    const done = (v) => { if (!finished) { finished = true; resolve(v); } };
-    try {
-      const child = execFile(psExe, ['-NoProfile', '-InputFormat', 'None', '-Command', UP_ADAPTER_PS], { encoding: 'utf8', windowsHide: true, timeout: 6000 }, (err, stdout) => {
-        done(err ? null : parseUpAdapters(stdout, 0));
-      });
-      child.on('error', () => done(null));
-    } catch { done(null); }
-    setTimeout(() => done(null), 6500).unref?.();
-  });
-  adapterProbeCache = { at: Date.now(), value };
-  return value;
+  const cached = adapterProbeCache.value;
+  if (cached && (now - adapterProbeCache.at) < ADAPTER_PROBE_TTL_MS) return cached;
+  if (adapterProbeCache.inFlight) return cached ?? adapterProbeCache.inFlight;
+  const p = (async () => {
+    await new Promise((r) => setImmediate(r));
+    let value = null;
+    try { value = probeWindowsUpAdaptersSyncRaw(); } catch {}
+    const next = value ?? cached;
+    adapterProbeCache = { at: Date.now(), value: next, inFlight: null };
+    return next;
+  })();
+  adapterProbeCache.inFlight = p;
+  if (cached) { p.catch(() => {}); return cached; }
+  return p;
 }
 
 export function loadNetworkFacts(opts, defaults = getDefaultPaths(opts?.dataDir || null)) {

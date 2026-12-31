@@ -169,22 +169,25 @@ export function App() {
   const loadAll = useCallback(
     async ({ fetchDoctor = true, preserveDraft = false } = {}) => {
       try {
-        const [schRes, ovRes, cfgRes, snapRes, adRes, credList] = await Promise.all([
+        const adaptersPromise = hinetApi.getAdapters();
+        const credentialsPromise = hinetApi.getCredentials();
+        const [schRes, ovRes, cfgRes, snapRes] = await Promise.all([
           schema ? Promise.resolve({ ok: true, schema }) : hinetApi.getSchema(),
           hinetApi.getOverview(),
           hinetApi.getConfig(),
           hinetApi.getSnapshots(),
-          hinetApi.getAdapters(),
-          hinetApi.getCredentials(),
         ]);
 
         setSchema(schRes.schema);
         setOverview(ovRes);
         setSnapshots(snapRes.snapshots || []);
-        setAdapters(adRes.adapters || []);
-        setDegradedSingleNic(Boolean(adRes.degradedSingleNic || ovRes.doctor?.adapters?.degradedSingleNic));
-        setOfficeDns(adRes.officeDns || []);
-        setCredentials(credList);
+        setDegradedSingleNic(Boolean(ovRes.doctor?.adapters?.degradedSingleNic));
+        void credentialsPromise.then((credList) => setCredentials(credList)).catch(() => {});
+        void adaptersPromise.then((adRes) => {
+          setAdapters(adRes.adapters || []);
+          setDegradedSingleNic(Boolean(adRes.degradedSingleNic) || Boolean(ovRes.doctor?.adapters?.degradedSingleNic));
+          setOfficeDns(adRes.officeDns || []);
+        }).catch(() => {});
 
         const nextCfg = normalizeConfig({
           ...cfgRes.config,
