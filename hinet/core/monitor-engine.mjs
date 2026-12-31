@@ -28,6 +28,7 @@ const VIRTUAL_PROXY_TYPES = new Set([
   'RejectDrop',
   'Compatible',
   'Pass',
+  'PassRule',
 ]);
 
 /**
@@ -915,6 +916,9 @@ export function createMonitorEngine({
   let lastError = null;
   const lastRemoteRttByTarget = new Map();
   const lastOkByTarget = new Map();
+  const okStreakByTarget = new Map();
+  const failStreakByTarget = new Map();
+  const EVENT_DEBOUNCE_SAMPLES = 3;
   const lastRunByTarget = new Map();
   const targetInFlight = new Set();
 
@@ -972,10 +976,16 @@ export function createMonitorEngine({
       }
     }
 
-    // HTTP 状态跳变检测（ok -> fail / fail -> ok）
+    // HTTP 状态跳变检测（ok -> fail / fail -> ok），连续 3 个样本同向才算切换，避免单次抖动刷事件
     if (sample.layer === 'http' && stateKey) {
       const prevOk = lastOkByTarget.get(stateKey);
-      if (prevOk === true && !sample.ok) {
+      const ok = Boolean(sample.ok);
+      const okStreak = ok ? ((okStreakByTarget.get(stateKey) || 0) + 1) : 0;
+      const failStreak = ok ? 0 : ((failStreakByTarget.get(stateKey) || 0) + 1);
+      okStreakByTarget.set(stateKey, okStreak);
+      failStreakByTarget.set(stateKey, failStreak);
+
+      if (prevOk === true && !ok && failStreak >= EVENT_DEBOUNCE_SAMPLES) {
         recordEvent({
           kind: 'probe_fail',
           severity: 'error',
@@ -987,9 +997,11 @@ export function createMonitorEngine({
             errorMessage: sample.errorMessage,
             httpCode: sample.httpCode,
             redirectLocation: sample.redirectLocation || null,
+            consecutive: failStreak,
           },
         });
-      } else if (prevOk === false && sample.ok) {
+        lastOkByTarget.set(stateKey, false);
+      } else if (prevOk === false && ok && okStreak >= EVENT_DEBOUNCE_SAMPLES) {
         recordEvent({
           kind: 'probe_recover',
           severity: 'info',
@@ -999,10 +1011,13 @@ export function createMonitorEngine({
           detail: {
             totalMs: sample.totalMs,
             httpCode: sample.httpCode,
+            consecutive: okStreak,
           },
         });
+        lastOkByTarget.set(stateKey, true);
+      } else if (prevOk === undefined) {
+        lastOkByTarget.set(stateKey, ok);
       }
-      lastOkByTarget.set(stateKey, Boolean(sample.ok));
     }
   }
 

@@ -1445,7 +1445,28 @@ export async function startHubServer({
       const winParam = u.searchParams.get('window') || '24h';
       const windowMs = winParam === '1h' ? 3600 * 1000 : (winParam === '6h' ? 6 * 3600 * 1000 : (winParam === '7d' ? 7 * 86400 * 1000 : 24 * 3600 * 1000));
       const byNode = monitorEngine.getLatestSummaryByNode(windowMs);
-      return sendJson(res, 200, { ok: true, window: winParam, nodes: Object.values(byNode), byNode });
+      const rulesCfg = loadRulesFile(rulesFile);
+      const provInfo = readLocalProvidersInfo(rulesCfg, genOpts, rt);
+      const activeNames = new Set(provInfo.names || []);
+      for (const ch of rulesCfg.chained_listeners || []) {
+        if (ch?.enabled !== false && ch?.proxy_name) activeNames.add(String(ch.proxy_name));
+      }
+      if (rulesCfg.homeport?.enabled) activeNames.add(HOMEPORT_PROXY_NAME);
+      const visibleNodes = Object.values(byNode).filter((n) => {
+        const name = String(n?.nodeName || '').trim();
+        if (!name) return false;
+        if (['PASS-RULE', 'REJECT', 'DIRECT', 'COMPATIBLE', 'PASS', 'GLOBAL'].includes(name.toUpperCase())) return false;
+        if (activeNames.size > 0 && !activeNames.has(name)) return false;
+        return true;
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        window: winParam,
+        windowMs,
+        recentWindowSec: 300,
+        nodes: visibleNodes,
+        byNode: Object.fromEntries(visibleNodes.map((n) => [n.nodeName, n])),
+      });
     },
     'GET /api/monitor/events': async (_req, res, u) => {
       const win = u.searchParams.get('window') || '24h';

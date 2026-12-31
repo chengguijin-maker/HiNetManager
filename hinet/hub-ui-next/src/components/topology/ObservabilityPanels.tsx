@@ -180,10 +180,10 @@ export function ObservabilityPanels({
             <thead className="text-[11px] text-[var(--text-muted)] border-b md-divider">
               <tr>
                 <th className="px-3 py-2 font-medium">节点</th>
-                <th className="px-3 py-2 font-medium">状态</th>
-                <th className="px-3 py-2 font-medium">HTTPS P50</th>
-                <th className="px-3 py-2 font-medium">P90</th>
-                <th className="px-3 py-2 font-medium">24h 可用率</th>
+                <th className="px-3 py-2 font-medium">当前状态</th>
+                <th className="px-3 py-2 font-medium">近 5m 可用率</th>
+                <th className="px-3 py-2 font-medium">HTTPS P50 (5m)</th>
+                <th className="px-3 py-2 font-medium">P90 (5m)</th>
                 <th className="px-3 py-2 font-medium text-right">趋势</th>
               </tr>
             </thead>
@@ -197,6 +197,14 @@ export function ObservabilityPanels({
               ) : (
                 nodes.map((n) => {
                   const stMeta = NODE_STATUS_META[n.stale ? 'unknown' : n.status] || NODE_STATUS_META.unknown;
+                  const hasRecent = (n.recentHttpSampleCount ?? 0) > 0;
+                  const currentRate = hasRecent ? n.recentHttpSuccessRate : n.httpSuccessRate;
+                  const p50Val = hasRecent ? n.recentHttpTotalP50Ms : n.httpTotalP50Ms;
+                  const p90Val = hasRecent ? n.recentHttpTotalP90Ms : n.httpTotalP90Ms;
+                  const failStreak = n.recentConsecutiveFailures ?? n.consecutiveFailures ?? 0;
+                  const rateClass = currentRate != null && currentRate < 0.8
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : (currentRate != null && currentRate < 0.99 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-primary)]');
                   return (
                     <tr
                       key={n.nodeName}
@@ -219,19 +227,20 @@ export function ObservabilityPanels({
                         {n.nodeName}
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                        <span className={`inline-flex items-center gap-1.5 ${n.status === 'down' ? 'text-rose-600 dark:text-rose-400 font-medium' : 'text-[var(--text-secondary)]'}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${stMeta.dot}`} />
                           {n.stale ? '过期' : n.sampleCount === 0 ? '待测' : stMeta.label}
+                          {failStreak >= 3 && !n.stale ? ` · 连败 ${failStreak}` : ''}
                         </span>
                       </td>
+                      <td className={`px-3 py-3 font-mono whitespace-nowrap ${rateClass}`}>
+                        {currentRate != null ? formatRatePercent(currentRate) : '—'}
+                      </td>
                       <td className="px-3 py-3 font-mono whitespace-nowrap">
-                        {formatMs(n.httpTotalP50Ms)}
+                        {formatMs(p50Val)}
                       </td>
                       <td className="px-3 py-3 font-mono whitespace-nowrap text-[var(--text-secondary)]">
-                        {formatMs(n.httpTotalP90Ms)}
-                      </td>
-                      <td className="px-3 py-3 font-mono whitespace-nowrap">
-                        {n.httpSampleCount > 0 ? formatRatePercent(n.httpSuccessRate) : '—'}
+                        {formatMs(p90Val)}
                       </td>
                       <td className="px-3 py-3 text-right text-[var(--text-muted)]">
                         <ChevronRight className="h-3.5 w-3.5 inline" />

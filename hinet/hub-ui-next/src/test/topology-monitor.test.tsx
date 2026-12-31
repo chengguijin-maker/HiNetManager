@@ -527,7 +527,7 @@ describe('拓扑图、历史详情抽屉、监控配置与全局指定代理交�
 
     // 默认可见：4 大 KPI + percentileSource + 分阶段耗时 + TTFB 提示 + 明细
     expect(within(dialog).getByText('精确原始样本')).toBeInTheDocument();
-    expect(within(dialog).getByText('24h 可用率')).toBeInTheDocument();
+    expect(within(dialog).getByText('近 5 分钟可用率')).toBeInTheDocument();
     expect(within(dialog).getByText(/TTFB 含前三阶段/)).toBeInTheDocument();
     expect(within(dialog).getAllByText('中位数 (P50)').length).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText('265 ms')).toBeInTheDocument();

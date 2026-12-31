@@ -505,6 +505,10 @@ export interface TopologyNodeMetrics {
   httpSuccessRate?: number | null;
   tcpSuccessRate?: number | null;
   availabilityRate?: number | null;
+  recentWindowSec?: number | null;
+  recentHttpSampleCount?: number;
+  windowAvailabilityRate?: number | null;
+  consecutiveFailures?: number;
   jitterMs: number | null;
   latencyVariationMs?: number | null;
   amplificationRatio: number | null;
@@ -755,6 +759,22 @@ export interface MonitorSeriesPoint {
   count?: number;
 }
 
+export interface MonitorRecentSummary {
+  windowSec: number;
+  sampleCount: number;
+  httpSampleCount: number;
+  httpSuccessCount: number;
+  httpFailCount: number;
+  httpSuccessRate: number | null;
+  httpTotalP50Ms: number | null;
+  httpTotalP90Ms: number | null;
+  lastHttpOk: boolean | null;
+  lastHttpAt: string | null;
+  lastErrorClass: string | null;
+  consecutiveFailures: number;
+  status: TopologyNodeStatus;
+}
+
 export interface MonitorStatsResponse {
   ok: boolean;
   targetId: string;
@@ -763,6 +783,7 @@ export interface MonitorStatsResponse {
   layer: MonitorLayer;
   connMode?: MonitorConnMode;
   bucketSizeSec?: number;
+  recent?: MonitorRecentSummary;
   percentileSource?: 'exact_raw' | 'merged_histogram' | 'mixed' | 'legacy_bucket_approx' | string;
   bucketSampleCount?: number;
   rawSampleCount?: number;
@@ -779,6 +800,17 @@ export interface MonitorStatsResponse {
 
 export interface MonitorNodeSummary {
   nodeName: string;
+  recentWindowSec?: number | null;
+  recentHttpSampleCount?: number;
+  recentHttpSuccessCount?: number;
+  recentHttpFailCount?: number;
+  recentHttpSuccessRate?: number | null;
+  recentHttpTotalP50Ms?: number | null;
+  recentHttpTotalP90Ms?: number | null;
+  recentLastHttpOk?: boolean | null;
+  recentLastHttpAt?: string | null;
+  recentLastErrorClass?: string | null;
+  recentConsecutiveFailures?: number;
   sampleCount: number;
   httpSampleCount: number;
   tcpSampleCount: number;

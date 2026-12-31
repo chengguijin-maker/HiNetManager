@@ -386,13 +386,17 @@ function traceFullPath(
 /** 节点第二行最多显示 1 条极简轻字，绝不堆砌胶囊徽章 */
 function pickSingleLineMeta(node: TopologyNode, fallbackSub?: string): string {
   if (node.metrics?.stale) return '数据已过期';
+  const avail = node.metrics?.httpSuccessRate ?? node.metrics?.availabilityRate ?? node.metrics?.successRate;
+  const failStreak = node.metrics?.consecutiveFailures ?? 0;
+  const st = String(node.status);
+  if ((st === 'down' || st === 'error') && failStreak > 0) return `不可用 · 连败 ${failStreak}`;
   if (node.metrics?.httpTotalP50Ms != null) {
     const ms = formatMs(node.metrics.httpTotalP50Ms).replace(/\s+ms$/, 'ms');
-    const avail = node.metrics.httpSuccessRate ?? node.metrics.availabilityRate ?? node.metrics.successRate;
     return avail != null ? `${ms} · ${formatRatePercent(avail)}` : ms;
   }
+  if (avail != null) return `可用率 ${formatRatePercent(avail)}`;
   if (node.metrics?.rttP50Ms != null) {
-    return `TCP ${formatMs(node.metrics.rttP50Ms).replace(/\s+ms$/, 'ms')}`;
+    return `TCP 建连 ${formatMs(node.metrics.rttP50Ms).replace(/\s+ms$/, 'ms')}`;
   }
   if ((node.activeConnections ?? 0) > 0) {
     return `${node.activeConnections} 连接`;
@@ -558,10 +562,11 @@ export function TrafficTopologyGraph({
         const bps = (n.uploadBps ?? 0) + (n.downloadBps ?? 0);
         if (bps > 0) parts.push(formatBytesRate(bps));
         if (n.metrics?.httpTotalP50Ms != null) parts.push(`HTTPS ${formatMs(n.metrics.httpTotalP50Ms)}`);
-        if (n.metrics?.rttP50Ms != null) parts.push(`TCP ${formatMs(n.metrics.rttP50Ms)}`);
+        if (n.metrics?.rttP50Ms != null) parts.push(`本机TCP ${formatMs(n.metrics.rttP50Ms)}`);
         if (n.metrics?.httpTotalP90Ms != null) parts.push(`P90 ${formatMs(n.metrics.httpTotalP90Ms)}`);
         const avail = n.metrics?.httpSuccessRate ?? n.metrics?.availabilityRate ?? n.metrics?.successRate;
-        if (avail != null) parts.push(`可用率 ${formatRatePercent(avail)}`);
+        if (avail != null) parts.push(`近5m可用率 ${formatRatePercent(avail)}`);
+        if ((n.metrics?.consecutiveFailures ?? 0) > 0) parts.push(`连败 ${n.metrics?.consecutiveFailures} 次`);
         return parts.join(' · ');
       }
     }

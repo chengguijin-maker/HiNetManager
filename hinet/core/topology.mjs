@@ -37,16 +37,22 @@ function normalizeNodeMetrics(rawSummary) {
     return { metrics: null, metricsSource: 'none', status: 'unknown' };
   }
   const httpCount = Number(rawSummary.httpSampleCount ?? 0);
-  const avail = rawSummary.availabilityRate ?? rawSummary.httpSuccessRate ?? null;
+  // 优先使用近 15 分钟窗口的当前指标，避免 24h 聚合把已发生的故障稀释成较高可用率
+  const hasRecentHttp = Number(rawSummary.recentHttpSampleCount ?? 0) > 0;
+  const avail = (hasRecentHttp ? rawSummary.recentHttpSuccessRate : null)
+    ?? rawSummary.availabilityRate ?? rawSummary.httpSuccessRate ?? null;
   const vpsRtt = rawSummary.vpsTcpRttP50Ms ?? null;
-  const httpP50 = rawSummary.httpTotalP50Ms ?? rawSummary.httpColdP50Ms ?? null;
-  const httpP90 = rawSummary.httpTotalP90Ms ?? null;
+  const httpP50 = (hasRecentHttp ? rawSummary.recentHttpTotalP50Ms : null)
+    ?? rawSummary.httpTotalP50Ms ?? rawSummary.httpColdP50Ms ?? null;
+  const httpP90 = (hasRecentHttp ? rawSummary.recentHttpTotalP90Ms : null)
+    ?? rawSummary.httpTotalP90Ms ?? null;
   if (httpCount === 0 && vpsRtt === null && httpP50 === null) {
     return { metrics: null, metricsSource: 'none', status: 'unknown' };
   }
-  const status = rawSummary.status && rawSummary.status !== 'ok'
-    ? rawSummary.status
-    : (avail === 0 ? 'down' : (avail !== null && avail < 0.9 ? 'degraded' : (avail !== null ? 'ok' : 'unknown')));
+  const rawStatus = rawSummary.status === 'error' ? 'down' : rawSummary.status;
+  const status = rawStatus && rawStatus !== 'ok'
+    ? rawStatus
+    : (avail === 0 ? 'down' : (avail !== null && avail < 0.99 ? 'degraded' : (avail !== null ? 'ok' : 'unknown')));
   return {
     metricsSource: 'node',
     status,
@@ -60,11 +66,14 @@ function normalizeNodeMetrics(rawSummary) {
       httpWarmP50Ms: rawSummary.httpWarmP50Ms ?? null,
       successRate: avail,
       availabilityRate: avail,
-      httpSuccessRate: rawSummary.httpSuccessRate ?? null,
+      httpSuccessRate: avail,
       tcpSuccessRate: rawSummary.tcpSuccessRate ?? null,
+      recentWindowSec: hasRecentHttp ? Number(rawSummary.recentWindowSec || 300) : null,
+      recentHttpSampleCount: Number(rawSummary.recentHttpSampleCount ?? 0),
+      windowAvailabilityRate: rawSummary.availabilityRate ?? null,
       jitterMs: rawSummary.jitterMs ?? rawSummary.latencyVariationMs ?? null,
       amplificationRatio: rawSummary.amplificationRatio ?? null,
-      consecutiveFailures: rawSummary.consecutiveFailures ?? 0,
+      consecutiveFailures: rawSummary.recentConsecutiveFailures ?? rawSummary.consecutiveFailures ?? 0,
       downtimeSec24h: rawSummary.downtimeSec24h ?? 0,
       exitIp: rawSummary.exitIp ?? null,
       exitLoc: rawSummary.exitLoc ?? null,

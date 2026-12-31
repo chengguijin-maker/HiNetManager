@@ -276,6 +276,11 @@ export function NodeHistoryDrawer({ open, node, onClose, onToast }: NodeHistoryD
   const stats = statsData?.stats;
   const stability = statsData?.stability;
   const comparison = statsData?.comparison;
+  const recent = statsData?.recent;
+  const recentRate = recent?.httpSuccessRate ?? stability?.availabilityRate ?? stats?.successRate;
+  const recentBad = recent?.status === 'down' || recent?.status === 'degraded';
+  const failStreak = recent?.consecutiveFailures ?? stability?.consecutiveFailures ?? 0;
+  const tcpLabel = comparison?.tcpRttSource === 'local_proxy_ack' ? '本地代理 ACK' : '本机 TCP 握手';
   const phases = statsData?.phaseBreakdown;
   const ampDesc = describeAmplificationRatio(stats?.amplificationRatio);
   const percentileLabel = statsData?.percentileSource
@@ -410,13 +415,16 @@ export function NodeHistoryDrawer({ open, node, onClose, onToast }: NodeHistoryD
               </div>
             </div>
             <div className="tonal-block p-3.5 space-y-1">
-              <div className="text-[11px] text-[var(--text-muted)]">24h 可用率</div>
-              <div className="text-xl font-semibold font-mono text-emerald-600 dark:text-emerald-400 tabular">
-                {formatRatePercent(stability?.availabilityRate ?? stats?.successRate)}
+              <div className="text-[11px] text-[var(--text-muted)]">近 5 分钟可用率</div>
+              <div className={`text-xl font-semibold font-mono tabular ${recentBad ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                {formatRatePercent(recentRate)}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] truncate">
+                窗口可用率 {formatRatePercent(stability?.availabilityRate ?? stats?.successRate)}{failStreak > 0 ? ` · 连败 ${failStreak} 次` : ''}
               </div>
             </div>
             <div className="tonal-block p-3.5 space-y-1">
-              <div className="text-[11px] text-[var(--text-muted)]">远端 RTT</div>
+              <div className="text-[11px] text-[var(--text-muted)]" title="本机发起节点端口 TCP 握手耗时；TUN 接管下可能被本机路由拦截，只作端口可达参考，不代表真实代理隧道 RTT">{tcpLabel}</div>
               <div className="text-xl font-semibold font-mono text-[var(--text-primary)] tabular">
                 {formatMs(comparison?.tcpRttP50Ms)}
               </div>
@@ -536,6 +544,8 @@ export function NodeHistoryDrawer({ open, node, onClose, onToast }: NodeHistoryD
                     { label: 'P99', value: formatMs(stats?.p99Ms) },
                     { label: '最大值', value: formatMs(stats?.maxMs) },
                     { label: '请求失败率', value: formatRatePercent(stats?.failRate) },
+                    { label: '窗口可用率', value: formatRatePercent(stability?.availabilityRate ?? stats?.successRate) },
+                    { label: '近 5m 可用率', value: formatRatePercent(recentRate) },
                     { label: '延迟波动', value: formatMs(variationVal) },
                     { label: '多 RTT 放大比', value: formatRatio(stats?.amplificationRatio) },
                     { label: 'Apdex', value: stats?.apdex != null ? stats.apdex.toFixed(2) : '—' },

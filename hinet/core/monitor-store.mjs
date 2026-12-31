@@ -39,6 +39,46 @@ const SERIES_BUCKET_SEC_MAP = {
 
 const BUCKET_5M_MS = 5 * 60 * 1000;
 const BUCKET_1H_MS = 60 * 60 * 1000;
+const RECENT_AVAILABILITY_WINDOW_MS = 5 * 60 * 1000;
+
+// 当前可用性窗口（近 5 分钟）：与历史统计窗口解耦，故障与恢复都能快速反映在“当前状态”里。
+function summarizeRecentHttp(items, nowMs, recentWindowMs = RECENT_AVAILABILITY_WINDOW_MS) {
+  const sinceMs = nowMs - recentWindowMs;
+  const recentItems = (items || []).filter((s) => Number(s.epochMs) >= sinceMs);
+  const httpItems = recentItems.filter((s) => s.layer === 'http');
+  const okItems = httpItems.filter((s) => s.ok);
+  const failItems = httpItems.filter((s) => !s.ok);
+  const totals = okItems.map((s) => s.totalMs).filter(Number.isFinite);
+  const lastHttp = httpItems.length > 0 ? httpItems[httpItems.length - 1] : null;
+  let consecutiveFailures = 0;
+  for (let i = httpItems.length - 1; i >= 0; i -= 1) {
+    if (!httpItems[i].ok) consecutiveFailures += 1;
+    else break;
+  }
+  return {
+    windowSec: Math.round(recentWindowMs / 1000),
+    sampleCount: recentItems.length,
+    httpSampleCount: httpItems.length,
+    httpSuccessCount: okItems.length,
+    httpFailCount: failItems.length,
+    httpSuccessRate: httpItems.length > 0 ? roundNum(okItems.length / httpItems.length, 4) : null,
+    httpTotalP50Ms: totals.length ? roundNum(percentile(totals, 0.5), 1) : null,
+    httpTotalP90Ms: totals.length ? roundNum(percentile(totals, 0.9), 1) : null,
+    lastHttpOk: lastHttp ? Boolean(lastHttp.ok) : null,
+    lastHttpAt: lastHttp?.ts || (lastHttp?.epochMs ? new Date(lastHttp.epochMs).toISOString() : null),
+    lastErrorClass: lastHttp && !lastHttp.ok ? (lastHttp.errorClass || null) : null,
+    consecutiveFailures,
+  };
+}
+
+function resolveCurrentStatus({ recent, stale, fallback = 'unknown' }) {
+  if (stale) return 'unknown';
+  if (!recent || recent.httpSampleCount === 0) return fallback;
+  const rate = recent.httpSuccessRate;
+  if (recent.consecutiveFailures >= 3) return 'down';
+  if (recent.lastHttpOk === false || (rate !== null && rate < 0.99)) return 'degraded';
+  return 'ok';
+}
 
 function parseJsonSafe(raw, fallback = null) {
   if (!raw || typeof raw !== 'string') return fallback;
@@ -1176,6 +1216,8 @@ export function createMonitorStore(dbPath) {
 
     const phaseBreakdown = computePhaseBreakdown(allRawRows);
     const phaseScope = coldTotals.length > 0 ? 'cold' : (httpOkRows.length > 0 ? 'all' : 'empty');
+    const recent = summarizeRecentHttp(allRawRows, nowMs);
+    const recentStatus = resolveCurrentStatus({ recent, stale: false, fallback: 'unknown' });
 
     return {
       ok: true,
@@ -1185,6 +1227,7 @@ export function createMonitorStore(dbPath) {
       layer: layerFilter,
       connMode: connFilter,
       bucketSizeSec: seriesBucketSec,
+      recent: { ...recent, status: recentStatus },
       percentileSource: merged.percentileSource,
       bucketSampleCount: merged.bucketSampleCount,
       rawSampleCount: merged.rawSampleCount,
@@ -1304,7 +1347,7 @@ export function createMonitorStore(dbPath) {
     const stale = !last || (nowMs - last.epochMs > staleThresholdMs);
     let status = 'unknown';
     if (!stale && httpItems.length > 0) {
-      if ((lastHttp && !lastHttp.ok) || httpSuccessRate < 0.8) status = 'error';
+      if ((lastHttp && !lastHttp.ok) || httpSuccessRate < 0.8) status = 'down';
       else if (httpSuccessRate < 0.99) status = 'degraded';
       else status = 'ok';
     }
@@ -1375,9 +1418,20 @@ export function createMonitorStore(dbPath) {
     for (const [tid, items] of byTarget.entries()) {
       const intervalSec = Number(targetIntervals[tid]) || null;
       const staleThresholdMs = intervalSec ? intervalSec * 3 * 1000 : 15 * 60 * 1000;
+      const summary = summarizeSampleGroup({ items, staleThresholdMs, nowMs, expectedIntervalSec: intervalSec });
+      const recent = summarizeRecentHttp(items, nowMs);
       out[tid] = {
         targetId: tid,
-        ...summarizeSampleGroup({ items, staleThresholdMs, nowMs, expectedIntervalSec: intervalSec }),
+        ...summary,
+        status: resolveCurrentStatus({ recent, stale: summary.stale, fallback: summary.status }),
+        recentWindowSec: recent.windowSec,
+        recentHttpSampleCount: recent.httpSampleCount,
+        recentHttpSuccessRate: recent.httpSuccessRate,
+        recentHttpTotalP50Ms: recent.httpTotalP50Ms,
+        recentHttpTotalP90Ms: recent.httpTotalP90Ms,
+        recentLastHttpOk: recent.lastHttpOk,
+        recentLastHttpAt: recent.lastHttpAt,
+        recentConsecutiveFailures: recent.consecutiveFailures,
       };
     }
     return out;
@@ -1415,11 +1469,25 @@ export function createMonitorStore(dbPath) {
       const intervalSec = Number(nodeIntervals[nodeName]) || null;
       const staleThresholdMs = intervalSec ? intervalSec * 3 * 1000 : 15 * 60 * 1000;
       const summary = summarizeSampleGroup({ items: effectiveItems, staleThresholdMs, nowMs, expectedIntervalSec: intervalSec });
+      const recent = summarizeRecentHttp(allItems, nowMs);
+      const currentStatus = resolveCurrentStatus({ recent, stale: summary.stale, fallback: summary.status });
       // 用完整 7d 数据覆盖 7d 故障数与 MTTR
       const stability7d = computeStabilityMetrics(allItems, { nowMs, windowSec: 7 * 86400, expectedIntervalSec: intervalSec });
       out[nodeName] = {
         nodeName,
         ...summary,
+        status: currentStatus,
+        recentWindowSec: recent.windowSec,
+        recentHttpSampleCount: recent.httpSampleCount,
+        recentHttpSuccessCount: recent.httpSuccessCount,
+        recentHttpFailCount: recent.httpFailCount,
+        recentHttpSuccessRate: recent.httpSuccessRate,
+        recentHttpTotalP50Ms: recent.httpTotalP50Ms,
+        recentHttpTotalP90Ms: recent.httpTotalP90Ms,
+        recentLastHttpOk: recent.lastHttpOk,
+        recentLastHttpAt: recent.lastHttpAt,
+        recentLastErrorClass: recent.lastErrorClass,
+        recentConsecutiveFailures: recent.consecutiveFailures,
         outageCount7d: stability7d.outageCount7d,
         mttrSec: stability7d.mttrSec,
       };
