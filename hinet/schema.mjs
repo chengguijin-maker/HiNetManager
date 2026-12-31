@@ -153,7 +153,5 @@ export const HINET_SCHEMA = {
     'subscriptions.prefix': { label: '节点名称前缀', hint: '自动加在每条节点名称前的标识（如 [A] ），多订阅并行时用于区分来源。' },
     'subscriptions.filter': { label: '节点包含正则', hint: '仅保留名称匹配该正则的节点（如 香港|日本|新加坡），留空表示全部保留。' },
     'subscriptions.exclude_filter': { label: '节点排除正则', hint: '过滤掉名称匹配该正则的节点（如 剩余|到期|官网|重置），避免信息节点干扰测速。' },
-    'link_monitors.daily_l3_budget': { label: 'L3 每日额度护栏', hint: '限制定时模型调用次数与输出 Token 总量，防止监控反刷网关或消耗配额。', recommended: '60 次/目标 · 20,000 Token/日' },
-    'link_monitors.cold_warm': { label: '冷连接 vs 热复用对比', hint: '同时执行新建连接与 Keep-Alive 复用连接探测，直接分离跨境 TLS 握手抖动与服务端真实推理耗时。', recommended: '开启 (true)' },
   },
 };

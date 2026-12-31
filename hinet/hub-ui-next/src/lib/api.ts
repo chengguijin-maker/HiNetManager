@@ -9,14 +9,7 @@ import type {
   HinetConfig,
   HinetSchema,
   HomeportVerifyResponse,
-  LinkMonitorsConfig,
   LiveProbeResult,
-  MonitorAlertItem,
-  MonitorHistoryResponse,
-  MonitorProbeMode,
-  MonitorRecordsResponse,
-  MonitorRunState,
-  MonitorStatusResponse,
   OverviewData,
   SimulateResult,
   SnapshotItem,
@@ -159,7 +152,6 @@ export function normalizeConfig(raw: Partial<HinetConfig>): HinetConfig {
           ? null
           : Number(raw.homeport.local_port),
     },
-    ...(raw.link_monitors ? { link_monitors: raw.link_monitors } : {}),
   };
 }
 
@@ -277,61 +269,4 @@ export const hinetApi = {
     }),
   getVersion: () =>
     request<UiVersionInfo>('./api/version', { timeoutMs: 8000, cache: 'no-store' }),
-  getMonitorsStatus: () =>
-    request<MonitorStatusResponse>('./api/monitors/status', { timeoutMs: 15000, cache: 'no-store' }),
-  getMonitorHistory: (id: string, hours = 24, extra?: { fromMs?: number; toMs?: number; limit?: number }) => {
-    const qs = new URLSearchParams({ id, hours: String(hours) });
-    if (extra?.fromMs) qs.set('fromMs', String(extra.fromMs));
-    if (extra?.toMs) qs.set('toMs', String(extra.toMs));
-    if (extra?.limit) qs.set('limit', String(extra.limit));
-    return request<MonitorHistoryResponse>(`./api/monitors/history?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
-  },
-  getMonitorRecords: (params: {
-    id?: string;
-    hours?: number;
-    layer?: string;
-    leg?: string;
-    status?: string;
-    triggerSource?: string;
-    probeMode?: string;
-    limit?: number;
-    offset?: number;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params.id) qs.set('id', params.id);
-    if (params.hours) qs.set('hours', String(params.hours));
-    if (params.layer) qs.set('layer', params.layer);
-    if (params.leg) qs.set('leg', params.leg);
-    if (params.status) qs.set('status', params.status);
-    if (params.triggerSource) qs.set('triggerSource', params.triggerSource);
-    if (params.probeMode) qs.set('probeMode', params.probeMode);
-    if (params.limit) qs.set('limit', String(params.limit));
-    if (params.offset) qs.set('offset', String(params.offset));
-    return request<MonitorRecordsResponse>(`./api/monitors/records?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
-  },
-  getMonitorAlerts: (limit = 50, id = '') => {
-    const qs = new URLSearchParams({ limit: String(limit) });
-    if (id) qs.set('id', id);
-    return request<{ ok: boolean; alerts: MonitorAlertItem[] }>(`./api/monitors/alerts?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
-  },
-  runMonitors: (payload: { id?: string; mode?: MonitorProbeMode; layers?: string[]; layer?: string; funnel?: boolean; wait?: boolean }) =>
-    request<{ ok: boolean; async?: boolean; runId: string; run: MonitorRunState; status?: MonitorStatusResponse }>('./api/monitors/run', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      timeoutMs: payload.wait ? 120000 : 15000,
-    }),
-  getMonitorRun: (runId: string) =>
-    request<{ ok: boolean; run: MonitorRunState }>(`./api/monitors/runs/${encodeURIComponent(runId)}`, { timeoutMs: 10000, cache: 'no-store' }),
-  cancelMonitorRun: (runId: string) =>
-    request<{ ok: boolean; cancelling?: boolean; alreadyFinished?: boolean; run: MonitorRunState }>(`./api/monitors/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({}),
-      timeoutMs: 10000,
-    }),
-  saveMonitorsConfig: (link_monitors: LinkMonitorsConfig) =>
-    request<{ ok: boolean; link_monitors: LinkMonitorsConfig; status: MonitorStatusResponse }>('./api/monitors/config', {
-      method: 'PUT',
-      body: JSON.stringify({ link_monitors }),
-      timeoutMs: 20000,
-    }),
 };

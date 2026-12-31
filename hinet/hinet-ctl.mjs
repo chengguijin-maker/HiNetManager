@@ -7,8 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { generateConfig, loadNetworkFacts, loadRulesFile, parseGenArgs, resolveRulesFile, simulateTraffic } from './core/config.mjs';
-import { runTargetProbe } from './core/monitor-probe.mjs';
-import { createMonitorStore } from './core/monitor-store.mjs';
 import {
   atomicWriteFileSync, buildSafePaths, cleanupOrphanWinHiNetProcesses, cmdDesktop, cmdDevSandbox,
   cmdDoctor, cmdEngineHandover, cmdHubRestart, cmdRollback, cmdSpawnDetached, cmdStart, cmdStatus,
@@ -33,7 +31,7 @@ async function main() {
   const args = process.argv.slice(2);
   const sub = args[0];
   if (!sub || sub === '--help' || sub === '-h') {
-    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config|set-mode|set-profile|simulate|monitor> [选项]');
+    console.log('用法: node hinet/hinet-ctl.mjs <start|stop|restart|hub-restart|status|reload|dry-run|doctor|update-rules|snapshots|rollback|dev-sandbox|desktop|gen-config|set-mode|set-profile|simulate> [选项]');
     return;
   }
   let foreground = false, noHub = false, force = false, offline = false;
@@ -163,74 +161,6 @@ async function main() {
     const facts = loadNetworkFacts({ ...genOpts, platform: 'windows', skipAdapterProbe: true });
     const result = simulateTraffic(rulesCfg, facts, { target, process: procName, inPort, protocol, dstPort });
     out = { ok: true, action: 'simulate', result };
-  } else if (sub === 'monitor') {
-    const act = pass[0] && !pass[0].startsWith('-') ? pass.shift() : 'status';
-    let targetId = '';
-    let mode = '';
-    let layers = null;
-    let funnel = true;
-    let hours = 24;
-    let limit = 50;
-    let layer = '';
-    const genPass = [];
-    for (let i = 0; i < pass.length; i += 1) {
-      const a = pass[i];
-      if (a === '--target' && i + 1 < pass.length) targetId = String(pass[++i]).trim();
-      else if (a === '--mode' && i + 1 < pass.length) mode = String(pass[++i]).trim().toLowerCase();
-      else if (a === '--layers' && i + 1 < pass.length) layers = String(pass[++i]).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-      else if (a === '--layer' && i + 1 < pass.length) layer = String(pass[++i]).trim().toLowerCase();
-      else if (a === '--no-funnel') funnel = false;
-      else if (a === '--hours' && i + 1 < pass.length) hours = Number(pass[++i]) || 24;
-      else if (a === '--limit' && i + 1 < pass.length) limit = Number(pass[++i]) || 50;
-      else genPass.push(a);
-    }
-    if (snapshotId && !targetId) targetId = snapshotId;
-    const genOpts = parseGenArgs(genPass);
-    const rulesCfg = loadRulesFile(genOpts.rulesFile || rt.rulesFile);
-    const lm = rulesCfg.link_monitors;
-    const store = createMonitorStore(rt.dataDir, { retentionDays: lm.history_retention_days });
-    try {
-      if (act === 'status') {
-        const latestMap = store.getLatestMap();
-        out = {
-          ok: true,
-          action: 'monitor:status',
-          enabled: lm.enabled,
-          storage: store.getStorageHealth(),
-          targets: lm.targets.map((t) => ({ id: t.id, name: t.name, enabled: t.enabled, group: t.group, route_mode: t.route_mode, base_url: t.base_url, protocol: t.protocol, latest: latestMap[t.id] || null })),
-          alerts: store.getAlerts(10),
-        };
-      } else if (act === 'history') {
-        if (!targetId) throw new Error('monitor history 需要指定 --id <targetId>');
-        out = { ok: true, action: 'monitor:history', ...store.getHistory(targetId, hours) };
-      } else if (act === 'records') {
-        out = { ok: true, action: 'monitor:records', ...store.getRecords({ targetId, hours, layer, limit }) };
-      } else if (act === 'alerts') {
-        out = { ok: true, action: 'monitor:alerts', alerts: store.getAlerts(limit, targetId) };
-      } else if (act === 'run') {
-        const list = targetId ? lm.targets.filter((t) => t.id === targetId) : lm.targets.filter((t) => t.enabled);
-        if (targetId && list.length === 0) throw new Error(`未找到监测目标: ${targetId}`);
-        const secretCache = new Map();
-        const results = [];
-        for (const t of list) {
-          const res = await runTargetProbe(t, {
-            mode: mode || null,
-            layers: layers || (mode ? null : ['l1', 'l2', 'l3']),
-            funnel,
-            baseline: store.computeBaseline(t.id),
-            mixedPort: genOpts.portMixed,
-            secretCache,
-            triggerSource: 'manual',
-          });
-          store.appendSample(res);
-          store.evaluateAlerts(t, res, lm.alerting);
-          results.push(res);
-        }
-        out = { ok: true, action: 'monitor:run', mode: mode || 'custom', layers, funnel, results };
-      } else throw new Error(`未知 monitor 子动作: ${act}（支持 status | run | history | records | alerts）`);
-    } finally {
-      store.close();
-    }
   } else throw new Error(`未知子命令: ${sub}`);
 
   if (out) console.log(JSON.stringify(out, null, 2));
