@@ -166,15 +166,19 @@ async function main() {
   } else if (sub === 'monitor') {
     const act = pass[0] && !pass[0].startsWith('-') ? pass.shift() : 'status';
     let targetId = '';
-    let layers = ['l1', 'l2', 'l3'];
+    let mode = '';
+    let layers = null;
     let funnel = true;
     let hours = 24;
     let limit = 50;
+    let layer = '';
     const genPass = [];
     for (let i = 0; i < pass.length; i += 1) {
       const a = pass[i];
       if (a === '--target' && i + 1 < pass.length) targetId = String(pass[++i]).trim();
+      else if (a === '--mode' && i + 1 < pass.length) mode = String(pass[++i]).trim().toLowerCase();
       else if (a === '--layers' && i + 1 < pass.length) layers = String(pass[++i]).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      else if (a === '--layer' && i + 1 < pass.length) layer = String(pass[++i]).trim().toLowerCase();
       else if (a === '--no-funnel') funnel = false;
       else if (a === '--hours' && i + 1 < pass.length) hours = Number(pass[++i]) || 24;
       else if (a === '--limit' && i + 1 < pass.length) limit = Number(pass[++i]) || 50;
@@ -185,33 +189,48 @@ async function main() {
     const rulesCfg = loadRulesFile(genOpts.rulesFile || rt.rulesFile);
     const lm = rulesCfg.link_monitors;
     const store = createMonitorStore(rt.dataDir, { retentionDays: lm.history_retention_days });
-    if (act === 'status') {
-      const latestMap = store.getLatestMap();
-      out = {
-        ok: true,
-        action: 'monitor:status',
-        enabled: lm.enabled,
-        targets: lm.targets.map((t) => ({ id: t.id, name: t.name, enabled: t.enabled, group: t.group, route_mode: t.route_mode, base_url: t.base_url, protocol: t.protocol, latest: latestMap[t.id] || null })),
-        alerts: store.getAlerts(10),
-      };
-    } else if (act === 'history') {
-      if (!targetId) throw new Error('monitor history 需要指定 --id <targetId>');
-      out = { ok: true, action: 'monitor:history', ...store.getHistory(targetId, hours) };
-    } else if (act === 'alerts') {
-      out = { ok: true, action: 'monitor:alerts', alerts: store.getAlerts(limit) };
-    } else if (act === 'run') {
-      const list = targetId ? lm.targets.filter((t) => t.id === targetId) : lm.targets.filter((t) => t.enabled);
-      if (targetId && list.length === 0) throw new Error(`未找到监测目标: ${targetId}`);
-      const secretCache = new Map();
-      const results = [];
-      for (const t of list) {
-        const res = await runTargetProbe(t, { layers, funnel, baseline: store.computeBaseline(t.id), mixedPort: genOpts.portMixed, secretCache });
-        store.appendSample(res);
-        store.evaluateAlert(t, res, lm.alerting);
-        results.push(res);
-      }
-      out = { ok: true, action: 'monitor:run', layers, funnel, results };
-    } else throw new Error(`未知 monitor 子动作: ${act}（支持 status | run | history | alerts）`);
+    try {
+      if (act === 'status') {
+        const latestMap = store.getLatestMap();
+        out = {
+          ok: true,
+          action: 'monitor:status',
+          enabled: lm.enabled,
+          storage: store.getStorageHealth(),
+          targets: lm.targets.map((t) => ({ id: t.id, name: t.name, enabled: t.enabled, group: t.group, route_mode: t.route_mode, base_url: t.base_url, protocol: t.protocol, latest: latestMap[t.id] || null })),
+          alerts: store.getAlerts(10),
+        };
+      } else if (act === 'history') {
+        if (!targetId) throw new Error('monitor history 需要指定 --id <targetId>');
+        out = { ok: true, action: 'monitor:history', ...store.getHistory(targetId, hours) };
+      } else if (act === 'records') {
+        out = { ok: true, action: 'monitor:records', ...store.getRecords({ targetId, hours, layer, limit }) };
+      } else if (act === 'alerts') {
+        out = { ok: true, action: 'monitor:alerts', alerts: store.getAlerts(limit, targetId) };
+      } else if (act === 'run') {
+        const list = targetId ? lm.targets.filter((t) => t.id === targetId) : lm.targets.filter((t) => t.enabled);
+        if (targetId && list.length === 0) throw new Error(`未找到监测目标: ${targetId}`);
+        const secretCache = new Map();
+        const results = [];
+        for (const t of list) {
+          const res = await runTargetProbe(t, {
+            mode: mode || null,
+            layers: layers || (mode ? null : ['l1', 'l2', 'l3']),
+            funnel,
+            baseline: store.computeBaseline(t.id),
+            mixedPort: genOpts.portMixed,
+            secretCache,
+            triggerSource: 'manual',
+          });
+          store.appendSample(res);
+          store.evaluateAlerts(t, res, lm.alerting);
+          results.push(res);
+        }
+        out = { ok: true, action: 'monitor:run', mode: mode || 'custom', layers, funnel, results };
+      } else throw new Error(`未知 monitor 子动作: ${act}（支持 status | run | history | records | alerts）`);
+    } finally {
+      store.close();
+    }
   } else throw new Error(`未知子命令: ${sub}`);
 
   if (out) console.log(JSON.stringify(out, null, 2));

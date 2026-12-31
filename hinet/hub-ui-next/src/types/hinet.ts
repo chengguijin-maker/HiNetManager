@@ -431,6 +431,15 @@ export const DEFAULT_HOMEPORT: HomeportConfig = {
 
 export type MonitorProtocol = 'none' | 'anthropic-messages' | 'openai-responses' | 'openai-chat' | 'google-genai';
 export type MonitorAuthHeader = 'auto' | 'x-api-key' | 'bearer' | 'none';
+export type MonitorProbeMode = 'quick' | 'model_ping' | 'cold_warm' | 'deep';
+
+export interface UiVersionInfo {
+  ok: boolean;
+  uiMode: 'next' | 'legacy';
+  uiBuildHash: string;
+  uiBuiltAt: string | null;
+  hubStartedAt: string;
+}
 
 export interface LinkMonitorTarget {
   id: string;
@@ -443,6 +452,7 @@ export interface LinkMonitorTarget {
   auth_header: MonitorAuthHeader;
   cred_id: string;
   cred_field: string;
+  configVersion?: string;
   hasApiKey?: boolean;
   l1: { enabled: boolean; interval_sec: number; samples: number; timeout_ms: number };
   l2: { enabled: boolean; interval_sec: number; path: string; method: 'GET' | 'HEAD'; cold_warm: boolean; timeout_ms: number };
@@ -467,27 +477,88 @@ export interface LinkMonitorsConfig {
   targets: LinkMonitorTarget[];
 }
 
+export interface RouteObservation {
+  mode: string;
+  verified: boolean;
+  kind: string;
+  note: string;
+}
+
 export interface TracedHttpSample {
   ok: boolean;
   statusCode: number;
   reusedSocket: boolean;
+  remoteIp?: string | null;
   dnsMs: number;
   tcpMs: number;
   tlsMs: number;
   connectMs: number;
   uploadMs: number;
+  httpTtfbMs?: number | null;
   serverTtfbMs: number | null;
+  firstSseMs?: number | null;
+  firstReasoningMs?: number | null;
+  firstVisibleTokenMs?: number | null;
   ttftMs: number | null;
   reasoningMs: number;
+  streamCompleteMs?: number | null;
   streamGenMs: number;
   totalMs: number;
   maxChunkGapMs: number;
   chunks: number;
   outTokens: number;
   outChars: number;
+  reasoningChars?: number;
   tps: number | null;
   tpotMs: number | null;
+  streamCompleted?: boolean;
+  streamError?: string | null;
+  answerVerified?: boolean;
+  stageReached?: string;
   error: string | null;
+}
+
+export interface MonitorLayerState {
+  layer: 'l1' | 'l2' | 'l3';
+  level: 'ok' | 'warn' | 'crit' | 'unknown';
+  code: string;
+  label: string;
+  summary: string;
+  statusCode?: number | null;
+  failedLeg?: string | null;
+  updatedAt: string | null;
+  updatedEpochMs?: number | null;
+  consecFail: number;
+  activeCode?: string | null;
+  configVersion?: string;
+}
+
+export interface MonitorMetricComparison {
+  layer: string;
+  leg: string;
+  current: { ts: string; ok: boolean; statusCode: number | null; valueMs: number | null };
+  previous: { ts: string; ok: boolean; statusCode: number | null; valueMs: number | null } | null;
+  configChangedSinceLast: boolean;
+  deltaMs: number | null;
+  deltaPct: number | null;
+  recentValues: Array<{ ts: string; ok: boolean; statusCode: number | null; valueMs: number | null; sameConfig: boolean }>;
+}
+
+export interface MonitorBaselineStats {
+  windowHours?: number;
+  samples: number;
+  availabilityPct: number | null;
+  tlsP50ms: number | null;
+  tlsP90ms: number | null;
+  warmTtfbP50ms: number | null;
+  warmTtftP50ms: number | null;
+  warmTtftP90ms: number | null;
+  coldTtftP50ms?: number | null;
+  dimensions?: {
+    l1: { samples: number; okCount: number; successRatePct: number | null; tlsP50ms: number | null; tlsP90ms: number | null };
+    l2: { samples: number; okCount: number; successRatePct: number | null; coldTotalP50ms: number | null; warmTotalP50ms: number | null; warmTtfbP50ms: number | null; reuseSamples: number; reuseRatePct: number | null };
+    l3: { samples: number; okCount: number; successRatePct: number | null; coldTtftP50ms: number | null; warmTtftP50ms: number | null; warmTtftP90ms: number | null; reuseSamples: number; reuseRatePct: number | null };
+  };
 }
 
 export interface MonitorProbeSnapshot {
@@ -495,18 +566,29 @@ export interface MonitorProbeSnapshot {
   epochMs: number;
   durationMs: number;
   targetId: string;
+  configVersion?: string;
+  probeMode?: string | null;
+  triggerSource?: string | null;
   layersRun: string[];
   l1UpdatedAt?: string | null;
   l2UpdatedAt?: string | null;
   l3UpdatedAt?: string | null;
+  layerStates?: {
+    l1?: MonitorLayerState;
+    l2?: MonitorLayerState;
+    l3?: MonitorLayerState;
+  };
   l1: {
     ok: boolean;
     reachable: boolean;
     samples: number;
     succeeded: number;
+    failed?: number;
+    probeFailureRatePct?: number;
     lossPct: number;
     remoteIp: string;
     transparentProxyDetected: boolean;
+    routeObservation?: RouteObservation;
     dnsP50ms: number | null;
     tcpP50ms: number | null;
     tlsP50ms: number | null;
@@ -521,36 +603,45 @@ export interface MonitorProbeSnapshot {
     cold: TracedHttpSample;
     warm: TracedHttpSample | null;
     keepaliveReused: boolean | null;
+    reuseValid?: boolean | null;
     keepaliveGainMs: number | null;
+    routeObservation?: RouteObservation;
     error: string | null;
   } | null;
   l3: {
     skipped?: boolean;
+    budgetExhausted?: boolean;
+    configError?: boolean;
     ok: boolean;
     model?: string;
     protocol?: string;
+    endpointUrl?: string;
     cold?: TracedHttpSample;
     warm?: TracedHttpSample | null;
     keepaliveReused?: boolean | null;
+    reuseValid?: boolean | null;
     coldWarmTtftDeltaMs?: number | null;
     coldWarmTotalDeltaMs?: number | null;
+    failedLeg?: string | null;
     error?: string | null;
   } | null;
   diagnosis: {
-    level: 'ok' | 'warn' | 'crit';
+    level: 'ok' | 'warn' | 'crit' | 'unknown';
     code: string;
     label: string;
     summary: string;
+    sourceLayer?: 'l1' | 'l2' | 'l3' | null;
+    statusCode?: number;
+    failedLeg?: string;
   };
-  baseline?: {
-    samples: number;
-    availabilityPct: number;
-    tlsP50ms: number | null;
-    tlsP90ms: number | null;
-    warmTtfbP50ms: number | null;
-    warmTtftP50ms: number | null;
-    warmTtftP90ms: number | null;
-  } | null;
+  baseline?: MonitorBaselineStats | null;
+  comparison?: {
+    l1Tls: MonitorMetricComparison | null;
+    l2Cold: MonitorMetricComparison | null;
+    l2Warm: MonitorMetricComparison | null;
+    l3ColdTtft: MonitorMetricComparison | null;
+    l3WarmTtft: MonitorMetricComparison | null;
+  };
 }
 
 export interface MonitorAlertItem {
@@ -559,12 +650,54 @@ export interface MonitorAlertItem {
   epochMs: number;
   targetId: string;
   targetName: string;
+  layer?: 'l1' | 'l2' | 'l3' | null;
   kind: 'triggered' | 'resolved';
   level: 'ok' | 'warn' | 'crit';
   code: string;
   consecutive?: number;
   durationSec?: number;
   summary: string;
+}
+
+export interface MonitorRunItemState {
+  targetId: string;
+  name: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  diagnosis: MonitorProbeSnapshot['diagnosis'] | null;
+  error: string | null;
+}
+
+export interface MonitorRunState {
+  runId: string;
+  status: 'running' | 'completed' | 'cancelled';
+  mode: string;
+  layers: string[] | null;
+  funnel: boolean;
+  triggerSource: string;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number;
+  cancelled: boolean;
+  totalTargets: number;
+  completedTargets: number;
+  failedTargets: number;
+  items: MonitorRunItemState[];
+}
+
+export interface MonitorStorageHealth {
+  ok: boolean;
+  engine: string;
+  dbPath: string;
+  lastWriteError: string | null;
+  lastWriteAt: string | null;
+  migratedSamples: number;
+  migratedAlerts: number;
+  sampleCount: number;
+  requestCount: number;
 }
 
 export interface MonitorStatusResponse {
@@ -578,14 +711,25 @@ export interface MonitorStatusResponse {
     max_output_tokens_total: number;
     totalOutputTokensUsed: number;
     callsByTarget: Record<string, number>;
+    estimate?: {
+      totalProjectedCalls: number;
+      totalProjectedTokens: number;
+      maxPerTarget: number;
+      maxTokens: number;
+      warnings: string[];
+      perTarget: Record<string, { projectedCalls: number; maxCallsPerTarget: number; exceedsBudget: boolean }>;
+    };
   };
+  storage?: MonitorStorageHealth;
   counts: { total: number; enabled: number; ok: number; warn: number; crit: number; pending: number };
+  activeRuns?: MonitorRunState[];
   items: Array<{
     target: LinkMonitorTarget;
     latest: MonitorProbeSnapshot | null;
     running: boolean;
     nextRunAt: { l1: string | null; l2: string | null; l3: string | null };
     l3BudgetUsedCalls: number;
+    l3BudgetProjectedCalls?: number;
     l3FailStreak: number;
   }>;
   alerts: MonitorAlertItem[];
@@ -595,21 +739,99 @@ export interface MonitorHistoryResponse {
   ok: boolean;
   targetId: string;
   hours: number;
+  fromMs: number;
+  toMs: number;
+  totalInWindow?: number;
   points: Array<{
+    id?: number;
     ts: string;
     epochMs: number;
+    triggerSource?: string;
+    probeMode?: string;
+    configVersion?: string;
+    model?: string;
+    layersRun?: string[];
     level: string;
     code: string;
+    l1Ok?: boolean | null;
     l1LossPct: number | null;
+    l1FailPct?: number | null;
     l1TlsP50ms: number | null;
+    l2Ok?: boolean | null;
     l2ColdMs: number | null;
     l2WarmMs: number | null;
     l2ColdTlsMs: number | null;
     l2WarmTtfbMs: number | null;
+    l2Reused?: boolean | null;
+    l2Status?: number | null;
+    l3Ok?: boolean | null;
+    l3BudgetExhausted?: boolean;
     l3ColdTtftMs: number | null;
     l3WarmTtftMs: number | null;
+    l3ColdTotalMs?: number | null;
+    l3WarmTotalMs?: number | null;
     l3WarmTps: number | null;
     l3MaxGapMs: number | null;
+    l3Reused?: boolean | null;
+    l3ColdStatus?: number | null;
+    l3WarmStatus?: number | null;
   }>;
-  baseline: MonitorProbeSnapshot['baseline'];
+  configChanges?: Array<{
+    configVersion: string;
+    firstSeenAt: string;
+    lastSeenAt: string;
+    meta: Record<string, string>;
+  }>;
+  baseline: MonitorBaselineStats | null;
+  comparison?: MonitorProbeSnapshot['comparison'];
+}
+
+export interface MonitorRecordItem {
+  id: number;
+  sampleId: number;
+  runId: string | null;
+  triggerSource: string;
+  probeMode: string;
+  targetId: string;
+  targetName: string;
+  configVersion: string;
+  model: string;
+  routeMode: string;
+  layer: 'l1' | 'l2' | 'l3';
+  leg: 'summary' | 'cold' | 'warm';
+  ts: string;
+  epochMs: number;
+  ok: boolean;
+  statusCode: number | null;
+  reusedSocket: boolean;
+  dnsMs: number | null;
+  tcpMs: number | null;
+  tlsMs: number | null;
+  httpTtfbMs: number | null;
+  serverTtfbMs: number | null;
+  firstSseMs: number | null;
+  firstReasoningMs: number | null;
+  firstVisibleMs: number | null;
+  ttftMs: number | null;
+  streamCompleteMs: number | null;
+  totalMs: number | null;
+  maxChunkGapMs: number | null;
+  tps: number | null;
+  stageReached: string | null;
+  error: string | null;
+  diagLevel: string;
+  diagCode: string;
+  primaryMetricMs: number | null;
+  prevPrimaryMetricMs: number | null;
+  deltaMs: number | null;
+}
+
+export interface MonitorRecordsResponse {
+  ok: boolean;
+  total: number;
+  limit: number;
+  offset: number;
+  fromMs: number;
+  toMs: number;
+  records: MonitorRecordItem[];
 }

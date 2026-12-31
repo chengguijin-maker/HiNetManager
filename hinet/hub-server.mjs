@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -22,6 +23,29 @@ import { evaluateOfflineCases, loadRoutingCases, probeSingleTarget, runLiveProbe
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HUB_UI_LEGACY_DIR = path.join(__dirname, 'hub-ui');
 const HUB_UI_NEXT_DIR = path.join(__dirname, 'hub-ui-next', 'dist');
+const HUB_STARTED_AT = new Date().toISOString();
+
+function getUiBuildInfo() {
+  const indexFile = path.join(HUB_UI_NEXT_DIR, 'index.html');
+  try {
+    const buf = fs.readFileSync(indexFile);
+    const st = fs.statSync(indexFile);
+    const hash = createHash('sha256').update(buf).digest('hex').slice(0, 12);
+    return {
+      uiMode: 'next',
+      uiBuildHash: hash,
+      uiBuiltAt: new Date(st.mtimeMs).toISOString(),
+      hubStartedAt: HUB_STARTED_AT,
+    };
+  } catch {
+    return {
+      uiMode: 'legacy',
+      uiBuildHash: 'legacy',
+      uiBuiltAt: null,
+      hubStartedAt: HUB_STARTED_AT,
+    };
+  }
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -504,6 +528,7 @@ function createMonitorManager({ rt, rulesFile, mixedPort, autoSchedule }) {
   let worker = null;
   let seq = 1;
   const pending = new Map();
+  const listeners = new Set();
   let cachedSummary = null;
   let closed = false;
 
@@ -521,6 +546,12 @@ function createMonitorManager({ rt, rulesFile, mixedPort, autoSchedule }) {
       },
     });
     worker.on('message', (msg) => {
+      if (msg?.event === 'monitor_event') {
+        for (const fn of listeners) {
+          try { fn(msg); } catch {}
+        }
+        return;
+      }
       const req = msg?.reqId ? pending.get(msg.reqId) : null;
       if (!req) return;
       pending.delete(msg.reqId);
@@ -562,13 +593,24 @@ function createMonitorManager({ rt, rulesFile, mixedPort, autoSchedule }) {
 
   return {
     getStatus: () => call('getStatus', {}, 15000),
-    getHistory: (id, hours = 24) => call('getHistory', { id, hours }, 15000),
-    getAlerts: (limit = 50) => call('getAlerts', { limit }, 15000),
-    runNow: (payload = {}) => call('runNow', payload, 120000),
+    getHistory: (id, opts = {}) => call('getHistory', { id, ...(typeof opts === 'number' ? { hours: opts } : opts) }, 15000),
+    getRecords: (opts = {}) => call('getRecords', opts, 15000),
+    getAlerts: (limit = 50, id = '') => call('getAlerts', { limit, id }, 15000),
+    startRun: (payload = {}) => call('startRun', payload, payload?.wait ? 180000 : 15000),
+    runNow: (payload = {}) => call('runNow', payload, payload?.async ? 15000 : 180000),
+    getRun: (runId) => call('getRun', { runId }, 10000),
+    listRuns: () => call('listRuns', {}, 10000),
+    cancelRun: (runId) => call('cancelRun', { runId }, 10000),
     reloadConfig: (config) => (worker ? call('reloadConfig', { config }, 15000) : Promise.resolve({ ok: true, lazy: true })),
+    subscribe: (fn) => {
+      try { ensureWorker(); } catch {}
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
     peekSummary: () => cachedSummary,
     close: async () => {
       closed = true;
+      listeners.clear();
       if (!worker) return;
       const w = worker;
       worker = null;
@@ -967,6 +1009,12 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       const delays = await fetchKernel(ctlAddr, secret, `/group/${encodeURIComponent(group)}/delay?timeout=${timeout}&url=${url}`, 'GET', null, groupBudget);
       return sendJson(res, 200, { ok: true, delays });
     },
+    'GET /api/version': async (_req, res) => {
+      return sendJson(res, 200, { ok: true, ...getUiBuildInfo() });
+    },
+    'GET /api/monitors/version': async (_req, res) => {
+      return sendJson(res, 200, { ok: true, ...getUiBuildInfo() });
+    },
     'GET /api/monitors/status': async (_req, res) => {
       const data = await monitorManager.getStatus();
       return sendJson(res, 200, { ok: true, ...data });
@@ -974,24 +1022,77 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     'GET /api/monitors/history': async (_req, res, u) => {
       const id = String(u.searchParams.get('id') || '').trim();
       const hours = Number(u.searchParams.get('hours')) || 24;
+      const fromMs = u.searchParams.get('fromMs') ? Number(u.searchParams.get('fromMs')) : null;
+      const toMs = u.searchParams.get('toMs') ? Number(u.searchParams.get('toMs')) : null;
+      const limit = u.searchParams.get('limit') ? Number(u.searchParams.get('limit')) : undefined;
       if (!id) return sendJson(res, 400, { ok: false, error: '缺少 id 参数' });
-      const data = await monitorManager.getHistory(id, hours);
+      const data = await monitorManager.getHistory(id, { hours, fromMs, toMs, limit });
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'GET /api/monitors/records': async (_req, res, u) => {
+      const data = await monitorManager.getRecords({
+        targetId: String(u.searchParams.get('id') || u.searchParams.get('targetId') || '').trim(),
+        hours: Number(u.searchParams.get('hours')) || 24,
+        fromMs: u.searchParams.get('fromMs') ? Number(u.searchParams.get('fromMs')) : null,
+        toMs: u.searchParams.get('toMs') ? Number(u.searchParams.get('toMs')) : null,
+        layer: String(u.searchParams.get('layer') || '').trim(),
+        leg: String(u.searchParams.get('leg') || '').trim(),
+        status: String(u.searchParams.get('status') || '').trim(),
+        triggerSource: String(u.searchParams.get('triggerSource') || '').trim(),
+        probeMode: String(u.searchParams.get('probeMode') || '').trim(),
+        limit: Number(u.searchParams.get('limit')) || 50,
+        offset: Number(u.searchParams.get('offset')) || 0,
+      });
       return sendJson(res, 200, { ok: true, ...data });
     },
     'GET /api/monitors/alerts': async (_req, res, u) => {
       const limit = Number(u.searchParams.get('limit')) || 50;
-      const data = await monitorManager.getAlerts(limit);
+      const id = String(u.searchParams.get('id') || '').trim();
+      const data = await monitorManager.getAlerts(limit, id);
+      return sendJson(res, 200, { ok: true, ...data });
+    },
+    'GET /api/monitors/runs': async (_req, res) => {
+      const data = await monitorManager.listRuns();
       return sendJson(res, 200, { ok: true, ...data });
     },
     'POST /api/monitors/run': async (req, res) => {
       const body = await readBody(req);
-      const data = await monitorManager.runNow({
+      const wait = body.wait === true;
+      const data = await monitorManager.startRun({
         id: body.id || '',
-        layer: body.layer || 'all',
+        mode: body.mode || undefined,
+        layer: body.layer || undefined,
         layers: Array.isArray(body.layers) ? body.layers : undefined,
         funnel: body.funnel !== false,
+        wait,
       });
-      return sendJson(res, 200, { ok: true, ...data });
+      return sendJson(res, wait ? 200 : 202, { ok: true, async: !wait, ...data });
+    },
+    'GET /api/monitors/stream': async (req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      const writeEv = (eventName, payload) => {
+        try {
+          res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+        } catch {}
+      };
+      writeEv('ready', { ts: new Date().toISOString(), ...getUiBuildInfo() });
+      const unsub = monitorManager.subscribe((msg) => {
+        writeEv(msg.type || 'update', msg.data || {});
+      });
+      const heartbeat = setInterval(() => {
+        try { res.write(': ping\n\n'); } catch {}
+      }, 20000);
+      sseClients.add(res);
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        unsub();
+        sseClients.delete(res);
+      });
     },
     'PUT /api/monitors/config': async (req, res) => {
       const body = await readBody(req);
@@ -1008,6 +1109,8 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     },
   };
 
+  const sseClients = new Set();
+
   const server = http.createServer(async (req, res) => {
     try {
       const u = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
@@ -1019,6 +1122,18 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
       }
       const key = `${req.method} ${u.pathname}`;
       if (routes[key]) return await routes[key](req, res, u);
+      const runGetMatch = req.method === 'GET' ? /^\/api\/monitors\/runs\/([^/]+)$/.exec(u.pathname) : null;
+      if (runGetMatch) {
+        const runId = decodeURIComponent(runGetMatch[1]);
+        const data = await monitorManager.getRun(runId);
+        return sendJson(res, 200, { ok: true, ...data });
+      }
+      const runCancelMatch = req.method === 'POST' ? /^\/api\/monitors\/runs\/([^/]+)\/cancel$/.exec(u.pathname) : null;
+      if (runCancelMatch) {
+        const runId = decodeURIComponent(runCancelMatch[1]);
+        const data = await monitorManager.cancelRun(runId);
+        return sendJson(res, 200, { ok: true, ...data });
+      }
       if (req.method === 'PUT' && u.pathname.startsWith('/api/proxies/')) {
         const group = decodeURIComponent(u.pathname.slice('/api/proxies/'.length));
         const body = await readBody(req);
@@ -1077,25 +1192,34 @@ export async function startHubServer({ host = '127.0.0.1', port = 19091, rt = ge
     }
   });
 
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      server.off('listening', onListening);
-      reject(err);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(port, host);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        server.off('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        server.off('error', onError);
+        resolve();
+      };
+      server.once('error', onError);
+      server.once('listening', onListening);
+      server.listen(port, host);
+    });
+  } catch (err) {
+    await monitorManager.close().catch(() => {});
+    throw err;
+  }
   const addr = server.address();
   console.log(`[hub] HiNet 全局中心 Web 控制台已监听 http://${host}:${addr.port}/`);
   return {
     server,
     port: addr.port,
     close: async () => {
+      for (const client of sseClients) {
+        try { client.end(); } catch {}
+      }
+      sseClients.clear();
       await monitorManager.close();
       await new Promise((r) => server.close(() => r()));
     },

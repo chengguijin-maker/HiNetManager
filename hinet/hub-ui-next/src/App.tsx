@@ -77,6 +77,8 @@ export function App() {
   const [applyOpen, setApplyOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState<{ hash: string; builtAt: string | null } | null>(null);
+  const initialBuildHashRef = useRef<string | null>(null);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastIdRef = useRef(1);
@@ -168,6 +170,28 @@ export function App() {
 
   useEffect(() => {
     void loadAll({ fetchDoctor: true, preserveDraft: false });
+  }, []);
+
+  // 页面构建版本检测：部署新版本前端时提示更新，并在无未保存草稿时支持一键安全刷新（解决 WebView2 需手动 Ctrl+F5 问题）
+  useEffect(() => {
+    let active = true;
+    const checkVersion = async () => {
+      try {
+        const ver = await hinetApi.getVersion();
+        if (!active || !ver?.uiBuildHash) return;
+        if (!initialBuildHashRef.current) {
+          initialBuildHashRef.current = ver.uiBuildHash;
+        } else if (ver.uiBuildHash !== initialBuildHashRef.current) {
+          setUpdateAvailable({ hash: ver.uiBuildHash, builtAt: ver.uiBuiltAt });
+        }
+      } catch {}
+    };
+    void checkVersion();
+    const timer = window.setInterval(checkVersion, 25000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const wsBaseUrl =
@@ -329,6 +353,18 @@ export function App() {
               <span className="rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 px-2.5 py-1 text-[11px] font-medium">
                 沙箱模式
               </span>
+            )}
+
+            {updateAvailable && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 px-2.5 py-1 text-[11px] font-medium hover:bg-sky-500/25 cursor-pointer"
+                title={`检测到新版本前端 (${updateAvailable.hash})，点击立即安全刷新页面`}
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>控制台已更新 ({updateAvailable.hash.slice(0, 6)}) · 点击刷新</span>
+              </button>
             )}
           </div>
 

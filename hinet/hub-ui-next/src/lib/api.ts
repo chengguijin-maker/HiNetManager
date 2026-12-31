@@ -13,10 +13,14 @@ import type {
   LiveProbeResult,
   MonitorAlertItem,
   MonitorHistoryResponse,
+  MonitorProbeMode,
+  MonitorRecordsResponse,
+  MonitorRunState,
   MonitorStatusResponse,
   OverviewData,
   SimulateResult,
   SnapshotItem,
+  UiVersionInfo,
   VerifyResponse,
 } from '../types/hinet';
 import { DEFAULT_HOMEPORT } from '../types/hinet';
@@ -160,21 +164,21 @@ export function normalizeConfig(raw: Partial<HinetConfig>): HinetConfig {
 }
 
 export const hinetApi = {
-  getSchema: () => request<{ ok: boolean; schema: HinetSchema }>('/api/schema'),
-  getOverview: () => request<OverviewData>('/api/overview'),
+  getSchema: () => request<{ ok: boolean; schema: HinetSchema }>('./api/schema'),
+  getOverview: () => request<OverviewData>('./api/overview'),
   getConfig: async () => {
-    const res = await request<{ ok: boolean; config: Partial<HinetConfig> }>('/api/config');
+    const res = await request<{ ok: boolean; config: Partial<HinetConfig> }>('./api/config');
     return { ...res, config: normalizeConfig(res.config || {}) };
   },
-  getSnapshots: () => request<{ ok: boolean; snapshots: SnapshotItem[] }>('/api/snapshots'),
+  getSnapshots: () => request<{ ok: boolean; snapshots: SnapshotItem[] }>('./api/snapshots'),
   getDoctor: (fresh = false) =>
     request<{ ok: boolean; doctor: DoctorReport; cached?: boolean; updatedAt?: number }>(
-      fresh ? '/api/doctor?fresh=1' : '/api/doctor',
+      fresh ? './api/doctor?fresh=1' : './api/doctor',
       { timeoutMs: 45000 }
     ),
   getAdapters: async (): Promise<AdaptersResponse> => {
     try {
-      return await request<AdaptersResponse>('/api/network/adapters');
+      return await request<AdaptersResponse>('./api/network/adapters');
     } catch {
       return { ok: false, adapters: [] };
     }
@@ -182,7 +186,7 @@ export const hinetApi = {
   getCredentials: async (): Promise<CredentialItem[]> => {
     try {
       const res = await request<{ ok: boolean; credentials?: CredentialItem[]; items?: CredentialItem[] }>(
-        '/api/credentials/list'
+        './api/credentials/list'
       );
       return res.credentials || res.items || [];
     } catch {
@@ -190,13 +194,13 @@ export const hinetApi = {
     }
   },
   dryRun: (config: HinetConfig) =>
-    request<DryRunResponse>('/api/config/dry-run', {
+    request<DryRunResponse>('./api/config/dry-run', {
       method: 'POST',
       body: JSON.stringify({ config }),
       timeoutMs: 30000,
     }),
   applyConfig: (config: HinetConfig) =>
-    request<ApplyResponse>('/api/config/apply', {
+    request<ApplyResponse>('./api/config/apply', {
       method: 'POST',
       body: JSON.stringify({ config }),
       timeoutMs: 45000,
@@ -209,25 +213,25 @@ export const hinetApi = {
       steps?: ApplyResponse['steps'];
       warnings?: ApplyResponse['warnings'];
       message?: string;
-    }>('/api/engine', {
+    }>('./api/engine', {
       method: 'POST',
       body: JSON.stringify({ engine, dryRunOnly }),
       timeoutMs: 110000,
     }),
   switchProxy: (group: string, name: string) =>
     request<{ ok: boolean; group: string; name: string }>(
-      `/api/proxies/${encodeURIComponent(group)}`,
+      `./api/proxies/${encodeURIComponent(group)}`,
       { method: 'PUT', body: JSON.stringify({ name }) }
     ),
   testDelay: (params: { group?: string; name?: string; timeout?: number }) =>
-    request<{ ok: boolean; delays: Record<string, number | null> }>('/api/proxies/delay', {
+    request<{ ok: boolean; delays: Record<string, number | null> }>('./api/proxies/delay', {
       method: 'POST',
       body: JSON.stringify({ timeout: params.timeout || 5000, ...params }),
       timeoutMs: 38000,
     }),
   refreshProviders: (type: 'proxies' | 'rules' | 'all', id?: string) =>
     request<{ ok: boolean; results?: Array<{ id: string; ok: boolean; error?: string }> }>(
-      '/api/providers/refresh',
+      './api/providers/refresh',
       {
         method: 'POST',
         body: JSON.stringify({ type, ...(id ? { id } : {}) }),
@@ -235,56 +239,97 @@ export const hinetApi = {
       }
     ),
   simulate: (payload: { target: string; process?: string; inPort?: number | null }) =>
-    request<{ ok: boolean; result: SimulateResult }>('/api/simulate', {
+    request<{ ok: boolean; result: SimulateResult }>('./api/simulate', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   probe: (payload: { target: string; process?: string; inPort?: number | null; mode: string }) =>
-    request<{ ok: boolean; offline: SimulateResult; live: LiveProbeResult }>('/api/probe', {
+    request<{ ok: boolean; offline: SimulateResult; live: LiveProbeResult }>('./api/probe', {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: 25000,
     }),
   verifySuite: (payload: { live: boolean; category?: string }) =>
-    request<VerifyResponse>('/api/verify', {
+    request<VerifyResponse>('./api/verify', {
       method: 'POST',
       body: JSON.stringify(payload),
       timeoutMs: payload.live ? 90000 : 20000,
       allowReportFalse: true,
     }),
   verifyHomeport: () =>
-    request<HomeportVerifyResponse>('/api/homeport/verify', {
+    request<HomeportVerifyResponse>('./api/homeport/verify', {
       method: 'POST',
       body: JSON.stringify({}),
       timeoutMs: 35000,
       allowReportFalse: true,
     }),
   getConnections: (limit = 50) =>
-    request<ConnectionsSummaryResponse>(`/api/connections/summary?limit=${limit}`),
+    request<ConnectionsSummaryResponse>(`./api/connections/summary?limit=${limit}`),
   closeConnection: (id: string) =>
-    request<{ ok: boolean }>(`/api/connections/${encodeURIComponent(id)}`, {
+    request<{ ok: boolean }>(`./api/connections/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
   rollbackSnapshot: (id: string) =>
-    request<{ ok: boolean; snapshotId?: string; message?: string }>('/api/snapshots/rollback', {
+    request<{ ok: boolean; snapshotId?: string; message?: string }>('./api/snapshots/rollback', {
       method: 'POST',
       body: JSON.stringify({ id }),
       timeoutMs: 30000,
     }),
+  getVersion: () =>
+    request<UiVersionInfo>('./api/version', { timeoutMs: 8000, cache: 'no-store' }),
   getMonitorsStatus: () =>
-    request<MonitorStatusResponse>('/api/monitors/status', { timeoutMs: 15000 }),
-  getMonitorHistory: (id: string, hours = 24) =>
-    request<MonitorHistoryResponse>(`/api/monitors/history?id=${encodeURIComponent(id)}&hours=${hours}`, { timeoutMs: 15000 }),
-  getMonitorAlerts: (limit = 50) =>
-    request<{ ok: boolean; alerts: MonitorAlertItem[] }>(`/api/monitors/alerts?limit=${limit}`, { timeoutMs: 15000 }),
-  runMonitors: (payload: { id?: string; layers?: string[]; layer?: string; funnel?: boolean }) =>
-    request<{ ok: boolean; status: MonitorStatusResponse }>('/api/monitors/run', {
+    request<MonitorStatusResponse>('./api/monitors/status', { timeoutMs: 15000, cache: 'no-store' }),
+  getMonitorHistory: (id: string, hours = 24, extra?: { fromMs?: number; toMs?: number; limit?: number }) => {
+    const qs = new URLSearchParams({ id, hours: String(hours) });
+    if (extra?.fromMs) qs.set('fromMs', String(extra.fromMs));
+    if (extra?.toMs) qs.set('toMs', String(extra.toMs));
+    if (extra?.limit) qs.set('limit', String(extra.limit));
+    return request<MonitorHistoryResponse>(`./api/monitors/history?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
+  },
+  getMonitorRecords: (params: {
+    id?: string;
+    hours?: number;
+    layer?: string;
+    leg?: string;
+    status?: string;
+    triggerSource?: string;
+    probeMode?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.id) qs.set('id', params.id);
+    if (params.hours) qs.set('hours', String(params.hours));
+    if (params.layer) qs.set('layer', params.layer);
+    if (params.leg) qs.set('leg', params.leg);
+    if (params.status) qs.set('status', params.status);
+    if (params.triggerSource) qs.set('triggerSource', params.triggerSource);
+    if (params.probeMode) qs.set('probeMode', params.probeMode);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.offset) qs.set('offset', String(params.offset));
+    return request<MonitorRecordsResponse>(`./api/monitors/records?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
+  },
+  getMonitorAlerts: (limit = 50, id = '') => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (id) qs.set('id', id);
+    return request<{ ok: boolean; alerts: MonitorAlertItem[] }>(`./api/monitors/alerts?${qs.toString()}`, { timeoutMs: 15000, cache: 'no-store' });
+  },
+  runMonitors: (payload: { id?: string; mode?: MonitorProbeMode; layers?: string[]; layer?: string; funnel?: boolean; wait?: boolean }) =>
+    request<{ ok: boolean; async?: boolean; runId: string; run: MonitorRunState; status?: MonitorStatusResponse }>('./api/monitors/run', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 120000,
+      timeoutMs: payload.wait ? 120000 : 15000,
+    }),
+  getMonitorRun: (runId: string) =>
+    request<{ ok: boolean; run: MonitorRunState }>(`./api/monitors/runs/${encodeURIComponent(runId)}`, { timeoutMs: 10000, cache: 'no-store' }),
+  cancelMonitorRun: (runId: string) =>
+    request<{ ok: boolean; cancelling?: boolean; alreadyFinished?: boolean; run: MonitorRunState }>(`./api/monitors/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+      timeoutMs: 10000,
     }),
   saveMonitorsConfig: (link_monitors: LinkMonitorsConfig) =>
-    request<{ ok: boolean; link_monitors: LinkMonitorsConfig; status: MonitorStatusResponse }>('/api/monitors/config', {
+    request<{ ok: boolean; link_monitors: LinkMonitorsConfig; status: MonitorStatusResponse }>('./api/monitors/config', {
       method: 'PUT',
       body: JSON.stringify({ link_monitors }),
       timeoutMs: 20000,
